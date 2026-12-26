@@ -94,6 +94,9 @@ FixedPool.CCRunState {
     "ui_state":      Initialize=0, CanChange=True
     "fresh":         Initialize=0, CanChange=True
     "serve_token":   Initialize=0, CanChange=True  // bearer token for --serve mode
+    "agent_failed":  Initialize=0, CanChange=True  // --agent: last provider turn failed
+    "serve_exit":    Initialize=0, CanChange=True  // --serve: wait status of the last agent
+    "http_status":   Initialize=0, CanChange=True  // status of the last provider request
 }
 
 // MCP on-demand tool table — stores manifest entries for spawn-per-call dispatch.
@@ -139,18 +142,18 @@ Function.CC_ReadStdinLine {
                 IfCondition EqualTo(used, 0) ThenBlock: { ReturnValue(-1) }
                 BreakLoop
             }
-            ch = GetByte(buf, used)
+            ch = RDMEM_8(buf, used)
             IfCondition EqualTo(ch, 10) ThenBlock: { BreakLoop }
             used = Add(used, 1)
         }
         // Strip trailing CR if present (Windows copy-paste)
         IfCondition GreaterThan(used, 0) ThenBlock: {
-            last = GetByte(buf, Subtract(used, 1))
+            last = RDMEM_8(buf, Subtract(used, 1))
             IfCondition EqualTo(last, 13) ThenBlock: {
                 used = Subtract(used, 1)
             }
         }
-        SetByte(buf, used, 0)
+        WRMEM_8(buf, used, 0)
         ReturnValue(used)
     }
 }
@@ -175,34 +178,34 @@ Function.CC_GetEnv {
             match = 1
             j = 0
             WhileLoop LessThan(j, var_len) {
-                IfCondition NotEqual(GetByte(buf, Add(i, j)), GetByte(var_name, j)) ThenBlock: {
+                IfCondition NotEqual(RDMEM_8(buf, Add(i, j)), RDMEM_8(var_name, j)) ThenBlock: {
                     match = 0
                     BreakLoop
                 }
                 j = Add(j, 1)
             }
             IfCondition EqualTo(match, 1) ThenBlock: {
-                IfCondition EqualTo(GetByte(buf, Add(i, var_len)), 61) ThenBlock: {
+                IfCondition EqualTo(RDMEM_8(buf, Add(i, var_len)), 61) ThenBlock: {
                     val_start = Add(i, Add(var_len, 1))
                     val_end = val_start
                     WhileLoop LessThan(val_end, n) {
-                        IfCondition EqualTo(GetByte(buf, val_end), 0) ThenBlock: { BreakLoop }
+                        IfCondition EqualTo(RDMEM_8(buf, val_end), 0) ThenBlock: { BreakLoop }
                         val_end = Add(val_end, 1)
                     }
                     val_len = Subtract(val_end, val_start)
                     out = Allocate(Add(val_len, 1))
                     k = 0
                     WhileLoop LessThan(k, val_len) {
-                        SetByte(out, k, GetByte(buf, Add(val_start, k)))
+                        WRMEM_8(out, k, RDMEM_8(buf, Add(val_start, k)))
                         k = Add(k, 1)
                     }
-                    SetByte(out, val_len, 0)
+                    WRMEM_8(out, val_len, 0)
                     Deallocate(buf, 65536)
                     ReturnValue(out)
                 }
             }
             WhileLoop LessThan(i, n) {
-                IfCondition EqualTo(GetByte(buf, i), 0) ThenBlock: { BreakLoop }
+                IfCondition EqualTo(RDMEM_8(buf, i), 0) ThenBlock: { BreakLoop }
                 i = Add(i, 1)
             }
             i = Add(i, 1)
@@ -223,7 +226,7 @@ Function.CC_Dup {
         IfCondition EqualTo(out, 0) ThenBlock: { ReturnValue(0) }
         i = 0
         WhileLoop LessEqual(i, n) {
-            SetByte(out, i, GetByte(src, i))
+            WRMEM_8(out, i, RDMEM_8(src, i))
             i = Add(i, 1)
         }
         ReturnValue(out)
@@ -238,8 +241,8 @@ Function.CC_SleepMs {
         sec = Divide(ms, 1000)
         rem_ms = Subtract(ms, Multiply(sec, 1000))
         ns = Multiply(rem_ms, 1000000)
-        StoreValue(Add(ts, 0), sec)
-        StoreValue(Add(ts, 8), ns)
+        WRMEM_64(Add(ts, 0), sec)
+        WRMEM_64(Add(ts, 8), ns)
         SystemCall(CCSys.SYS_NANOSLEEP, ts, 0, 0, 0, 0)
         Deallocate(ts, 16)
     }
@@ -253,9 +256,9 @@ Function.CC_StartsWith {
         IfCondition Or(EqualTo(line, 0), EqualTo(pfx, 0)) ThenBlock: { ReturnValue(0) }
         i = 0
         WhileLoop 1 {
-            pc = GetByte(pfx, i)
+            pc = RDMEM_8(pfx, i)
             IfCondition EqualTo(pc, 0) ThenBlock: { ReturnValue(1) }
-            IfCondition NotEqual(GetByte(line, i), pc) ThenBlock: { ReturnValue(0) }
+            IfCondition NotEqual(RDMEM_8(line, i), pc) ThenBlock: { ReturnValue(0) }
             i = Add(i, 1)
         }
     }
@@ -321,8 +324,8 @@ Function.CC_RandomMs {
         buf = Allocate(2)
         SystemCall(CCSys.SYS_READ, fd, buf, 2, 0, 0)
         SystemCall(CCSys.SYS_CLOSE, fd, 0, 0, 0, 0)
-        lo = GetByte(buf, 0)
-        hi = GetByte(buf, 1)
+        lo = RDMEM_8(buf, 0)
+        hi = RDMEM_8(buf, 1)
         Deallocate(buf, 2)
         rnd = BitwiseOr(lo, LeftShift(hi, 8))
         ReturnValue(Divide(Multiply(rnd, max_ms), 65535))
@@ -358,10 +361,10 @@ Function.CC_StrDup {
         dst = Allocate(Add(slen, 1))
         k = 0
         WhileLoop LessThan(k, slen) {
-            SetByte(dst, k, GetByte(src, k))
+            WRMEM_8(dst, k, RDMEM_8(src, k))
             k = Add(k, 1)
         }
-        SetByte(dst, slen, 0)
+        WRMEM_8(dst, slen, 0)
         ReturnValue(dst)
     }
 }
@@ -377,9 +380,9 @@ Function.CC_CheckAgentNotify {
         SystemCall(CCSys.SYS_CLOSE, fd, 0, 0, 0, 0)
         SystemCall(CCSys.SYS_UNLINK, "/tmp/hal_agent_notify.txt", 0, 0, 0, 0)
         IfCondition GreaterThan(n, 0) ThenBlock: {
-            SetByte(buf, n, 0)
-            IfCondition EqualTo(GetByte(buf, Subtract(n, 1)), 10) ThenBlock: {
-                SetByte(buf, Subtract(n, 1), 0)
+            WRMEM_8(buf, n, 0)
+            IfCondition EqualTo(RDMEM_8(buf, Subtract(n, 1)), 10) ThenBlock: {
+                WRMEM_8(buf, Subtract(n, 1), 0)
             }
             UI.ChatTag("◆", buf, 6)
         }
@@ -589,10 +592,10 @@ Function.CC_SessionInit {
             argv = Allocate(32)
             sh_path = "/bin/sh"
             arg1 = "-c"
-            StoreValue(Add(argv, 0), sh_path)
-            StoreValue(Add(argv, 8), arg1)
-            StoreValue(Add(argv, 16), sh_cmd)
-            StoreValue(Add(argv, 24), 0)
+            WRMEM_64(Add(argv, 0), sh_path)
+            WRMEM_64(Add(argv, 8), arg1)
+            WRMEM_64(Add(argv, 16), sh_cmd)
+            WRMEM_64(Add(argv, 24), 0)
             envp = CC_BuildInheritedEnvp()
             SystemCall(CCSys.SYS_EXECVE, sh_path, argv, envp)
             SystemCall(CCSys.SYS_EXIT, 1, 0, 0, 0, 0)
@@ -610,7 +613,7 @@ Function.CC_SessionInit {
             sz_n = SystemCall(CCSys.SYS_READ, sz_fd, sz_buf, 31, 0, 0)
             SystemCall(CCSys.SYS_CLOSE, sz_fd, 0, 0, 0, 0)
             IfCondition GreaterThan(sz_n, 0) ThenBlock: {
-                SetByte(sz_buf, sz_n, 0)
+                WRMEM_8(sz_buf, sz_n, 0)
                 total_sz = StringToInt(sz_buf)
                 // warn at 120MB (125829120), limit 150MB (157286400)
                 IfCondition GreaterThan(total_sz, 125829120) ThenBlock: {
@@ -641,9 +644,9 @@ Function.CC_LoadProjectPrompt {
         JSON.SetString(args, "op", "pickup")
         JSON.SetString(args, "key", "__prompt__")
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         result = IPCDispatch.Dispatch("Pgmem", args, 0, perr)
-        err_flag = Dereference(perr, "dword")
+        err_flag = RDMEM_32(perr)
         Deallocate(perr, 8)
         IfCondition EqualTo(err_flag, 1) ThenBlock: { ReturnValue(0) }
         IfCondition EqualTo(result, 0) ThenBlock: { ReturnValue(0) }
@@ -683,9 +686,9 @@ Function.CC_ProjectCommand {
         args = JSON.NewObject()
         JSON.SetString(args, "op", "project.info")
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         resp = IPCDispatch.Dispatch("Pgmem", args, 0, perr)
-        err_flag = Dereference(perr, "dword")
+        err_flag = RDMEM_32(perr)
         Deallocate(perr, 8)
         IfCondition EqualTo(err_flag, 1) ThenBlock: {
             UI.ChatTag("✗", "Pgmem unavailable — start cc_pgmem_ipc.x first.", 1)
@@ -707,7 +710,7 @@ Function.CC_ExpandHome {
     Body: {
         IfCondition EqualTo(path, 0) ThenBlock: { ReturnValue(0) }
         // If first char is not '~', return path unchanged
-        IfCondition NotEqual(GetByte(path, 0), 126) ThenBlock: { ReturnValue(path) }
+        IfCondition NotEqual(RDMEM_8(path, 0), 126) ThenBlock: { ReturnValue(path) }
         home = CC_GetEnv("HOME")
         IfCondition EqualTo(home, 0) ThenBlock: { ReturnValue(path) }
         // ~/foo  ->  $HOME/foo
@@ -730,8 +733,8 @@ Function.CC_MkdirP {
 Function.CC_ClearScreenCooked {
     Body: {
         buf = Allocate(8)
-        SetByte(buf, 0, 27) SetByte(buf, 1, 91) SetByte(buf, 2, 50) SetByte(buf, 3, 74)
-        SetByte(buf, 4, 27) SetByte(buf, 5, 91) SetByte(buf, 6, 72) SetByte(buf, 7, 0)
+        WRMEM_8(buf, 0, 27) WRMEM_8(buf, 1, 91) WRMEM_8(buf, 2, 50) WRMEM_8(buf, 3, 74)
+        WRMEM_8(buf, 4, 27) WRMEM_8(buf, 5, 91) WRMEM_8(buf, 6, 72) WRMEM_8(buf, 7, 0)
         CC_WriteStdout(buf)
         Deallocate(buf, 8)
     }
@@ -743,18 +746,18 @@ Function.CC_PrintStepHeader {
         CC_ClearScreenCooked()
         CC_WriteStdout("\n")
         buf = Allocate(16)
-        SetByte(buf,0,27) SetByte(buf,1,91) SetByte(buf,2,51) SetByte(buf,3,56) SetByte(buf,4,59)
-        SetByte(buf,5,53) SetByte(buf,6,59) SetByte(buf,7,50) SetByte(buf,8,48) SetByte(buf,9,56) SetByte(buf,10,109) SetByte(buf,11,0)
+        WRMEM_8(buf,0,27) WRMEM_8(buf,1,91) WRMEM_8(buf,2,51) WRMEM_8(buf,3,56) WRMEM_8(buf,4,59)
+        WRMEM_8(buf,5,53) WRMEM_8(buf,6,59) WRMEM_8(buf,7,50) WRMEM_8(buf,8,48) WRMEM_8(buf,9,56) WRMEM_8(buf,10,109) WRMEM_8(buf,11,0)
         CC_WriteStdout(buf)
         
         CC_WriteStdout(" ┌───┐\n")
         CC_WriteStdout(" ─┤ ")
-        SetByte(buf,0,226) SetByte(buf,1,151) SetByte(buf,2,137) SetByte(buf,3,0)
+        WRMEM_8(buf,0,226) WRMEM_8(buf,1,151) WRMEM_8(buf,2,137) WRMEM_8(buf,3,0)
         CC_WriteStdout(buf)
         CC_WriteStdout(" ├─  HAL Code 9000\n")
         CC_WriteStdout(" └───┘\n")
         
-        SetByte(buf,0,27) SetByte(buf,1,91) SetByte(buf,2,48) SetByte(buf,3,109) SetByte(buf,4,0)
+        WRMEM_8(buf,0,27) WRMEM_8(buf,1,91) WRMEM_8(buf,2,48) WRMEM_8(buf,3,109) WRMEM_8(buf,4,0)
         CC_WriteStdout(buf)
         Deallocate(buf, 16)
         
@@ -777,7 +780,7 @@ Function.CC_PromptAuthMode {
         n = CC_ReadStdinLine(buf, 64)
         choice = 2
         IfCondition GreaterThan(n, 0) ThenBlock: {
-            first = GetByte(buf, 0)
+            first = RDMEM_8(buf, 0)
             IfCondition EqualTo(first, 49) ThenBlock: { choice = 1 }    // '1'
             IfCondition EqualTo(first, 50) ThenBlock: { choice = 2 }    // '2'
             IfCondition EqualTo(first, 48) ThenBlock: { choice = -1 }   // '0'
@@ -811,20 +814,20 @@ Function.CC_BuildInheritedEnvp {
         // Walk the NUL-separated entries, build a pointer array.
         envp = Allocate(4096)                            // up to 512 entries
         idx = 0
-        StoreValue(Add(envp, 0), buf)                    // first entry = buf
+        WRMEM_64(Add(envp, 0), buf)                    // first entry = buf
         i = 0
         WhileLoop LessThan(i, n) {
-            IfCondition EqualTo(GetByte(buf, i), 0) ThenBlock: {
+            IfCondition EqualTo(RDMEM_8(buf, i), 0) ThenBlock: {
                 next_pos = Add(i, 1)
                 IfCondition LessThan(next_pos, n) ThenBlock: {
                     idx = Add(idx, 1)
-                    StoreValue(Add(envp, Multiply(idx, 8)), Add(buf, next_pos))
+                    WRMEM_64(Add(envp, Multiply(idx, 8)), Add(buf, next_pos))
                 }
             }
             i = Add(i, 1)
         }
         // NULL-terminate the envp array
-        StoreValue(Add(envp, Multiply(Add(idx, 1), 8)), 0)
+        WRMEM_64(Add(envp, Multiply(Add(idx, 1), 8)), 0)
         ReturnValue(envp)
     }
 }
@@ -875,7 +878,7 @@ Function.CC_LaunchTool {
             // keeps that mask never runs the parent's death signal, holds
             // @halcode/<Tool>, and spins in Accept. Unblock both.
             sigmask = Allocate(8)
-            StoreValue(sigmask, 16386)
+            WRMEM_64(sigmask, 16386)
             SystemCall(CCSys.SYS_RT_SIGPROCMASK, 1, sigmask, 0, 8, 0)
             Deallocate(sigmask, 8)
             // Silence stdout/stderr, exec
@@ -888,15 +891,15 @@ Function.CC_LaunchTool {
             // Pass name+socket as argv[1]/argv[2] so tools can self-configure.
             // Tools that predate this pattern ignore the extra args safely.
             argv = Allocate(32)
-            StoreValue(Add(argv, 0), binary_path)
+            WRMEM_64(Add(argv, 0), binary_path)
             IfCondition And(NotEqual(tool_name, 0), NotEqual(tool_socket, 0)) ThenBlock: {
-                StoreValue(Add(argv, 8),  tool_name)
-                StoreValue(Add(argv, 16), tool_socket)
-                StoreValue(Add(argv, 24), 0)
+                WRMEM_64(Add(argv, 8),  tool_name)
+                WRMEM_64(Add(argv, 16), tool_socket)
+                WRMEM_64(Add(argv, 24), 0)
             } ElseBlock: {
-                StoreValue(Add(argv, 8),  0)
-                StoreValue(Add(argv, 16), 0)
-                StoreValue(Add(argv, 24), 0)
+                WRMEM_64(Add(argv, 8),  0)
+                WRMEM_64(Add(argv, 16), 0)
+                WRMEM_64(Add(argv, 24), 0)
             }
             ret = SystemCall(CCSys.SYS_EXECVE, binary_path, argv, envp)
             // execve returned -> failed
@@ -912,7 +915,7 @@ Function.CC_LaunchTool {
         SystemCall(CCSys.SYS_SETPGID, pid, pid, 0, 0, 0)
         IfCondition LessThan(CCRunState.child_count, CCConst.MAX_CHILDREN) ThenBlock: {
             slot = Multiply(CCRunState.child_count, 8)
-            StoreValue(Add(CCRunState.child_pids, slot), pid)
+            WRMEM_64(Add(CCRunState.child_pids, slot), pid)
             CCRunState.child_count = Add(CCRunState.child_count, 1)
         } ElseBlock: {
             CC_LaunchLog("[launch] PID TABLE FULL\n")
@@ -931,7 +934,7 @@ Function.CC_KillAllChildren {
         i = 0
         WhileLoop LessThan(i, CCRunState.child_count) {
             slot = Multiply(i, 8)
-            pid = Dereference(Add(CCRunState.child_pids, slot))
+            pid = RDMEM_64(Add(CCRunState.child_pids, slot))
             IfCondition GreaterThan(pid, 0) ThenBlock: {
                 SystemCall(CCSys.SYS_KILL, pid, CCSys.SIGTERM, 0, 0, 0)
                 SystemCall(CCSys.SYS_KILL, Subtract(0, pid), CCSys.SIGTERM, 0, 0, 0)
@@ -941,8 +944,8 @@ Function.CC_KillAllChildren {
 
         // Phase 2: Give children 500ms to exit gracefully.
         ts = Allocate(16)
-        StoreValue(Add(ts, 0), 0)
-        StoreValue(Add(ts, 8), 500000000)
+        WRMEM_64(Add(ts, 0), 0)
+        WRMEM_64(Add(ts, 8), 500000000)
         SystemCall(CCSys.SYS_NANOSLEEP, ts, 0, 0, 0, 0)
         Deallocate(ts, 16)
 
@@ -952,9 +955,9 @@ Function.CC_KillAllChildren {
         i = 0
         WhileLoop LessThan(i, CCRunState.child_count) {
             slot = Multiply(i, 8)
-            pid = Dereference(Add(CCRunState.child_pids, slot))
+            pid = RDMEM_64(Add(CCRunState.child_pids, slot))
             IfCondition GreaterThan(pid, 0) ThenBlock: {
-                StoreValue(status_buf, 0)
+                WRMEM_64(status_buf, 0)
                 wr = SystemCall(CCSys.SYS_WAIT4, pid, status_buf, 1, 0, 0)
                 // 1 = WNOHANG
                 IfCondition EqualTo(wr, 0) ThenBlock: {
@@ -963,11 +966,11 @@ Function.CC_KillAllChildren {
                     SystemCall(CCSys.SYS_KILL, Subtract(0, pid), CCSys.SIGKILL, 0, 0, 0)
                 }
                 IfCondition EqualTo(wr, -10) ThenBlock: {
-                    StoreValue(Add(CCRunState.child_pids, slot), 0)
+                    WRMEM_64(Add(CCRunState.child_pids, slot), 0)
                 }
                 IfCondition GreaterThan(wr, 0) ThenBlock: {
                     // Already reaped — mark slot empty
-                    StoreValue(Add(CCRunState.child_pids, slot), 0)
+                    WRMEM_64(Add(CCRunState.child_pids, slot), 0)
                 }
             }
             i = Add(i, 1)
@@ -977,11 +980,11 @@ Function.CC_KillAllChildren {
         i = 0
         WhileLoop LessThan(i, CCRunState.child_count) {
             slot = Multiply(i, 8)
-            pid = Dereference(Add(CCRunState.child_pids, slot))
+            pid = RDMEM_64(Add(CCRunState.child_pids, slot))
             IfCondition GreaterThan(pid, 0) ThenBlock: {
-                StoreValue(status_buf, 0)
+                WRMEM_64(status_buf, 0)
                 SystemCall(CCSys.SYS_WAIT4, pid, status_buf, 0, 0, 0)
-                StoreValue(Add(CCRunState.child_pids, slot), 0)
+                WRMEM_64(Add(CCRunState.child_pids, slot), 0)
             }
             i = Add(i, 1)
         }
@@ -998,15 +1001,15 @@ Function.CC_CommIsTool {
     Output: Integer
     Body: {
         IfCondition LessThan(n, 4) ThenBlock: { ReturnValue(0) }
-        IfCondition NotEqual(GetByte(s, 0), 99) ThenBlock: { ReturnValue(0) }
-        IfCondition NotEqual(GetByte(s, 1), 99) ThenBlock: { ReturnValue(0) }
-        IfCondition NotEqual(GetByte(s, 2), 95) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(RDMEM_8(s, 0), 99) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(RDMEM_8(s, 1), 99) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(RDMEM_8(s, 2), 95) ThenBlock: { ReturnValue(0) }
         i = 0
         WhileLoop LessEqual(i, Subtract(n, 4)) {
-            IfCondition EqualTo(GetByte(s, i), 95) ThenBlock: {
-                IfCondition EqualTo(GetByte(s, Add(i, 1)), 105) ThenBlock: {
-                    IfCondition EqualTo(GetByte(s, Add(i, 2)), 112) ThenBlock: {
-                        IfCondition EqualTo(GetByte(s, Add(i, 3)), 99) ThenBlock: {
+            IfCondition EqualTo(RDMEM_8(s, i), 95) ThenBlock: {
+                IfCondition EqualTo(RDMEM_8(s, Add(i, 1)), 105) ThenBlock: {
+                    IfCondition EqualTo(RDMEM_8(s, Add(i, 2)), 112) ThenBlock: {
+                        IfCondition EqualTo(RDMEM_8(s, Add(i, 3)), 99) ThenBlock: {
                             ReturnValue(1)
                         }
                     }
@@ -1029,29 +1032,29 @@ Function.CC_KillIfOrphanTool {
     Body: {
         IfCondition LessEqual(pid, 1) ThenBlock: { ReturnValue(0) }
         stpath = Allocate(64)
-        SetByte(stpath, 0, 47) SetByte(stpath, 1, 112) SetByte(stpath, 2, 114)
-        SetByte(stpath, 3, 111) SetByte(stpath, 4, 99) SetByte(stpath, 5, 47)
+        WRMEM_8(stpath, 0, 47) WRMEM_8(stpath, 1, 112) WRMEM_8(stpath, 2, 114)
+        WRMEM_8(stpath, 3, 111) WRMEM_8(stpath, 4, 99) WRMEM_8(stpath, 5, 47)
         digits = Allocate(16)
         nd = 0
         v = pid
         WhileLoop GreaterThan(v, 0) {
-            SetByte(digits, nd, Add(48, Modulo(v, 10)))
+            WRMEM_8(digits, nd, Add(48, Modulo(v, 10)))
             nd = Add(nd, 1)
             v = Divide(v, 10)
         }
         di = 0
         WhileLoop LessThan(di, nd) {
-            SetByte(stpath, Add(6, di), GetByte(digits, Subtract(Subtract(nd, 1), di)))
+            WRMEM_8(stpath, Add(6, di), RDMEM_8(digits, Subtract(Subtract(nd, 1), di)))
             di = Add(di, 1)
         }
         Deallocate(digits, 16)
         base = Add(6, nd)
-        SetByte(stpath, base, 47)
-        SetByte(stpath, Add(base, 1), 115)
-        SetByte(stpath, Add(base, 2), 116)
-        SetByte(stpath, Add(base, 3), 97)
-        SetByte(stpath, Add(base, 4), 116)
-        SetByte(stpath, Add(base, 5), 0)
+        WRMEM_8(stpath, base, 47)
+        WRMEM_8(stpath, Add(base, 1), 115)
+        WRMEM_8(stpath, Add(base, 2), 116)
+        WRMEM_8(stpath, Add(base, 3), 97)
+        WRMEM_8(stpath, Add(base, 4), 116)
+        WRMEM_8(stpath, Add(base, 5), 0)
         fd = SystemCall(CCSys.SYS_OPEN, stpath, 0, 0, 0, 0)
         Deallocate(stpath, 64)
         IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
@@ -1062,12 +1065,12 @@ Function.CC_KillIfOrphanTool {
             Deallocate(buf, 512)
             ReturnValue(0)
         }
-        SetByte(buf, n, 0)
+        WRMEM_8(buf, n, 0)
         lp = -1
         rp = -1
         i = 0
         WhileLoop LessThan(i, n) {
-            ch = GetByte(buf, i)
+            ch = RDMEM_8(buf, i)
             IfCondition EqualTo(ch, 40) ThenBlock: {
                 IfCondition EqualTo(lp, -1) ThenBlock: { lp = i }
             }
@@ -1078,14 +1081,14 @@ Function.CC_KillIfOrphanTool {
         IfCondition And(GreaterEqual(lp, 0), GreaterThan(rp, Add(lp, 1))) ThenBlock: {
             comm = Add(buf, Add(lp, 1))
             clen = Subtract(rp, Add(lp, 1))
-            SetByte(buf, rp, 0)
+            WRMEM_8(buf, rp, 0)
             IfCondition EqualTo(CC_CommIsTool(comm, clen), 1) ThenBlock: {
                 // ") S ppid" — state is one byte, then a space, then ppid.
                 pp = 0
                 saw = 0
                 j = Add(rp, 4)
                 WhileLoop LessThan(j, n) {
-                    d = GetByte(buf, j)
+                    d = RDMEM_8(buf, j)
                     IfCondition Or(LessThan(d, 48), GreaterThan(d, 57)) ThenBlock: { BreakLoop }
                     pp = Add(Multiply(pp, 10), Subtract(d, 48))
                     saw = 1
@@ -1119,14 +1122,14 @@ Function.CC_KillStaleTools {
             pos = 0
             WhileLoop LessThan(pos, n) {
                 IfCondition GreaterThan(Add(pos, 20), n) ThenBlock: { BreakLoop }
-                reclen = Add(GetByte(buf, Add(pos, 16)), Multiply(GetByte(buf, Add(pos, 17)), 256))
+                reclen = Add(RDMEM_8(buf, Add(pos, 16)), Multiply(RDMEM_8(buf, Add(pos, 17)), 256))
                 IfCondition Or(LessThan(reclen, 20), GreaterThan(Add(pos, reclen), n)) ThenBlock: { BreakLoop }
                 name = Add(buf, Add(pos, 19))
                 pid = 0
                 okdig = 1
                 k = 0
                 WhileLoop LessThan(k, 10) {
-                    d = GetByte(name, k)
+                    d = RDMEM_8(name, k)
                     IfCondition EqualTo(d, 0) ThenBlock: { BreakLoop }
                     IfCondition Or(LessThan(d, 48), GreaterThan(d, 57)) ThenBlock: {
                         okdig = 0
@@ -1147,8 +1150,8 @@ Function.CC_KillStaleTools {
         Deallocate(buf, 8192)
         IfCondition GreaterThan(killed, 0) ThenBlock: {
             ts = Allocate(16)
-            StoreValue(Add(ts, 0), 0)
-            StoreValue(Add(ts, 8), 200000000)
+            WRMEM_64(Add(ts, 0), 0)
+            WRMEM_64(Add(ts, 8), 200000000)
             SystemCall(CCSys.SYS_NANOSLEEP, ts, 0, 0, 0, 0)
             Deallocate(ts, 16)
         }
@@ -1185,11 +1188,11 @@ Function.CC_LoadQuotes {
         // Pattern: }\n\n{ separates the two concatenated objects in the file.
         i = 0
         WhileLoop LessThan(i, Subtract(n, 3)) {
-            IfCondition EqualTo(GetByte(buf, i), 125) ThenBlock: {       // '}'
-                IfCondition EqualTo(GetByte(buf, Add(i, 1)), 10) ThenBlock: {   // '\n'
-                    IfCondition EqualTo(GetByte(buf, Add(i, 2)), 10) ThenBlock: {  // '\n'
-                        IfCondition EqualTo(GetByte(buf, Add(i, 3)), 123) ThenBlock: { // '{'
-                            SetByte(buf, Add(i, 1), 0)
+            IfCondition EqualTo(RDMEM_8(buf, i), 125) ThenBlock: {       // '}'
+                IfCondition EqualTo(RDMEM_8(buf, Add(i, 1)), 10) ThenBlock: {   // '\n'
+                    IfCondition EqualTo(RDMEM_8(buf, Add(i, 2)), 10) ThenBlock: {  // '\n'
+                        IfCondition EqualTo(RDMEM_8(buf, Add(i, 3)), 123) ThenBlock: { // '{'
+                            WRMEM_8(buf, Add(i, 1), 0)
                             i = n
                         }
                     }
@@ -1197,7 +1200,7 @@ Function.CC_LoadQuotes {
             }
             i = Add(i, 1)
         }
-        SetByte(buf, n, 0)
+        WRMEM_8(buf, n, 0)
         // buf is NOT freed — JSON parser stores raw pointers into it.
         parsed = ParseJSON(buf)
         IfCondition EqualTo(parsed, 0) ThenBlock: { ReturnValue(0) }
@@ -1269,11 +1272,11 @@ Function.CC_GetProcessVirt_MB {
             Deallocate(buf, 128)
             ReturnValue(0)
         }
-        SetByte(buf, n, 0)
+        WRMEM_8(buf, n, 0)
         virt_pages = 0
         i = 0
         WhileLoop 1 {
-            c = GetByte(buf, i)
+            c = RDMEM_8(buf, i)
             IfCondition EqualTo(c, 0) ThenBlock: { BreakLoop }
             IfCondition EqualTo(c, 32) ThenBlock: { BreakLoop }
             IfCondition And(GreaterEqual(c, 48), LessEqual(c, 57)) ThenBlock: {
@@ -1298,17 +1301,17 @@ Function.CC_GetProcessRSS_MB {
             Deallocate(buf, 128)
             ReturnValue(0)
         }
-        SetByte(buf, n, 0)
+        WRMEM_8(buf, n, 0)
         i = 0
         WhileLoop 1 {
-            c = GetByte(buf, i)
+            c = RDMEM_8(buf, i)
             IfCondition EqualTo(c, 0) ThenBlock: { BreakLoop }
             IfCondition EqualTo(c, 32) ThenBlock: { i = Add(i, 1)  BreakLoop }
             i = Add(i, 1)
         }
         rss_pages = 0
         WhileLoop 1 {
-            c = GetByte(buf, i)
+            c = RDMEM_8(buf, i)
             IfCondition EqualTo(c, 0) ThenBlock: { BreakLoop }
             IfCondition EqualTo(c, 32) ThenBlock: { BreakLoop }
             IfCondition EqualTo(c, 10) ThenBlock: { BreakLoop }
@@ -1367,7 +1370,8 @@ Function.CC_PrintMemoryReport {
 }
 
 // Diagnostics copied out of the HTTP stream handle before it is closed.
-// Layout: [0..127] request-id, [128..511] curl error message. Allocated
+// Layout: [0..127] request-id, [128..511] curl error message,
+// [512..1023] first line of an error body. Allocated
 // lazily BEFORE Arena_ScratchBegin() in CC_RunTurn so it survives
 // Arena_ScratchEnd() (same rule as CCRunState.line_buf).
 FixedPool.CCHttpDiag {
@@ -1380,12 +1384,12 @@ Function.CC_CopyStrBounded {
     Input: src: Address
     Input: max: Integer
     Body: {
-        SetByte(dst, 0, 0)
+        WRMEM_8(dst, 0, 0)
         IfCondition EqualTo(src, 0) ThenBlock: { ReturnValue(0) }
         n = StringLength(src)
         IfCondition GreaterThan(n, Subtract(max, 1)) ThenBlock: { n = Subtract(max, 1) }
         MemoryCopy(dst, src, n)
-        SetByte(dst, n, 0)
+        WRMEM_8(dst, n, 0)
     }
 }
 
@@ -1439,7 +1443,7 @@ Function.CC_StatusReport {
         s = StringConcat(s, "\nthread: ")
         s = StringConcat(s, th)
         sbuf = Allocate(80)
-        SetByte(sbuf, 0, 0)
+        WRMEM_8(sbuf, 0, 0)
         sn = CC_ReadAppFile("/tmp/halcode_app/session.txt", sbuf, 80)
         IfCondition LessEqual(sn, 0) ThenBlock: { sbuf = "(none)" }
         s = StringConcat(s, "\nsession: ")
@@ -1472,7 +1476,7 @@ Function.CC_ParkDigest {
         JSON.SetString(park_args, "scope", "persistent")
         JSON.SetString(park_args, "content", dig)
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         pgmem_ret = IPCDispatch.Dispatch("Pgmem", park_args, "", perr)
         Deallocate(perr, 8)
         IfCondition NotEqual(pgmem_ret, 0) ThenBlock: {
@@ -1492,11 +1496,11 @@ Function.CC_ParkTruncLine {
         clen = StringLength(content)
         IfCondition LessEqual(clen, 12) ThenBlock: { ReturnValue(0) }
         i = Subtract(clen, 1)
-        WhileLoop And(GreaterThan(i, 0), NotEqual(GetByte(content, i), 10)) {
+        WhileLoop And(GreaterThan(i, 0), NotEqual(RDMEM_8(content, i), 10)) {
             i = Subtract(i, 1)
         }
         start = 0
-        IfCondition EqualTo(GetByte(content, i), 10) ThenBlock: {
+        IfCondition EqualTo(RDMEM_8(content, i), 10) ThenBlock: {
             start = Add(i, 1)
         }
         mark = "[truncated"
@@ -1504,7 +1508,7 @@ Function.CC_ParkTruncLine {
         IfCondition LessThan(Subtract(clen, start), mlen) ThenBlock: { ReturnValue(0) }
         j = 0
         WhileLoop LessThan(j, mlen) {
-            IfCondition NotEqual(GetByte(content, Add(start, j)), GetByte(mark, j)) ThenBlock: {
+            IfCondition NotEqual(RDMEM_8(content, Add(start, j)), RDMEM_8(mark, j)) ThenBlock: {
                 ReturnValue(0)
             }
             j = Add(j, 1)
@@ -1549,7 +1553,7 @@ Function.CC_RunTurn {
                 CCRunState.line_buf = Allocate(CCConst.LINE_BUF_SZ)
             }
             IfCondition EqualTo(CCHttpDiag.buf, 0) ThenBlock: {
-                CCHttpDiag.buf = Allocate(512)
+                CCHttpDiag.buf = Allocate(1024)
             }
             Arena_ScratchBegin()
             body = Backend.BuildRequest(messages, tools)
@@ -1577,7 +1581,7 @@ Function.CC_RunTurn {
             IfCondition GreaterThan(dbg_body_len, 256) ThenBlock: { dbg_body_len = 256 }
             dbg_body_buf = Allocate(Add(dbg_body_len, 1))
             MemoryCopy(dbg_body_buf, body, dbg_body_len)
-            SetByte(dbg_body_buf, dbg_body_len, 0)
+            WRMEM_8(dbg_body_buf, dbg_body_len, 0)
             CC_DebugLog(StringConcat("Request body (first 256 bytes):\n", dbg_body_buf))
             CC_DebugLog("\n---\n")
             Deallocate(dbg_body_buf, Add(dbg_body_len, 1))
@@ -1639,6 +1643,7 @@ Function.CC_RunTurn {
             is_api_error = 0
             clean_stop = 0
             consecutive_timeouts = 0
+            WRMEM_8(CCHttpDiag.buf, 512, 0)
             WhileLoop EqualTo(stream_done, 0) {
                 CC_AnimTick()
                 
@@ -1659,8 +1664,8 @@ Function.CC_RunTurn {
                         BreakLoop
                     }
                     consecutive_timeouts = Add(consecutive_timeouts, 1)
-                    IfCondition GreaterThan(consecutive_timeouts, 6000) ThenBlock: {
-                        CC_DebugLog("Stream timed out (no data for 90s).\n")
+                    IfCondition GreaterThan(consecutive_timeouts, 12000) ThenBlock: {
+                        CC_DebugLog("Stream timed out (no data for 180s).\n")
                         stream_done = 1
                         BreakLoop
                     }
@@ -1668,7 +1673,7 @@ Function.CC_RunTurn {
                 }
                 consecutive_timeouts = 0
                 IfCondition GreaterEqual(line_len, 0) ThenBlock: {
-                    SetByte(line_buf, line_len, 0)
+                    WRMEM_8(line_buf, line_len, 0)
                 }
                     line_count = Add(line_count, 1)
                 IfCondition LessThan(line_len, 0) ThenBlock: {
@@ -1679,7 +1684,7 @@ Function.CC_RunTurn {
                         CC_AgentLog(StringConcat("[worker] stream first line len=", NumberToString(line_len)))
                     }
                     // Catch raw JSON errors (429 Rate Limit, 400 Bad Request) that aren't SSE
-                    first_b = GetByte(line_buf, 0)
+                    first_b = RDMEM_8(line_buf, 0)
                     is_err_fmt = 0
                     IfCondition Or(EqualTo(first_b, 123), EqualTo(first_b, 60)) ThenBlock: { is_err_fmt = 1 } // { or <
                     IfCondition And(EqualTo(is_api_error, 0), EqualTo(is_err_fmt, 1)) ThenBlock: {
@@ -1690,11 +1695,11 @@ Function.CC_RunTurn {
                     // Catch permanent errors like "Failed to parse the request body" (non-retryable)
                     // These start with 'F'=70 and indicate a broken request, not a transient drop.
                     IfCondition And(EqualTo(is_api_error, 0), EqualTo(first_b, 70)) ThenBlock: {
-                        _f1 = GetByte(line_buf, 1)
-                        _f2 = GetByte(line_buf, 2)
-                        _f3 = GetByte(line_buf, 3)
-                        _f4 = GetByte(line_buf, 4)
-                        _f5 = GetByte(line_buf, 5)
+                        _f1 = RDMEM_8(line_buf, 1)
+                        _f2 = RDMEM_8(line_buf, 2)
+                        _f3 = RDMEM_8(line_buf, 3)
+                        _f4 = RDMEM_8(line_buf, 4)
+                        _f5 = RDMEM_8(line_buf, 5)
                         // "Failed" = 70 97 105 108 101 100
                         IfCondition And(And(EqualTo(_f1, 97), EqualTo(_f2, 105)), And(EqualTo(_f3, 108), EqualTo(_f4, 101))) ThenBlock: {
                             is_api_error = 1
@@ -1706,6 +1711,9 @@ Function.CC_RunTurn {
                     
                     IfCondition EqualTo(is_api_error, 1) ThenBlock: {
                         IfCondition GreaterThan(line_len, 0) ThenBlock: {
+                            IfCondition EqualTo(RDMEM_8(CCHttpDiag.buf, 512), 0) ThenBlock: {
+                                CC_CopyStrBounded(Add(CCHttpDiag.buf, 512), line_buf, 512)
+                            }
                             UI.ChatPrintln(line_buf)
                         }
                     } ElseBlock: {
@@ -1727,6 +1735,7 @@ Function.CC_RunTurn {
             // Capture response status/diagnostics BEFORE CloseStream: the strings
             // point into the stream handle. -1 = unknown (e.g. interrupted).
             http_status = HTTP.GetStatus(handle)
+            CCRunState.http_status = http_status
             http_retry_after = HTTP.GetRetryAfter(handle)
             CC_CopyStrBounded(CCHttpDiag.buf, HTTP.GetRequestId(handle), 128)
             CC_CopyStrBounded(Add(CCHttpDiag.buf, 128), HTTP.GetErrorMsg(handle), 384)
@@ -1842,6 +1851,18 @@ Function.CC_RunTurn {
                 request_ok = 1
                 CC_DebugLog("Request OK.\n")
                 CC_AgentLog("[worker] Request OK")
+                IfCondition NotEqual(OAIState.resp_id, 0) ThenBlock: {
+                    IfCondition GreaterThan(RDMEM_8(OAIState.resp_id, 0), 0) ThenBlock: {
+                        pl = StringConcat("[provider] id=", OAIState.resp_id)
+                        pl = StringConcat(pl, " in=")
+                        pl = StringConcat(pl, NumberToString(OAIState.last_input_tokens))
+                        pl = StringConcat(pl, " cached=")
+                        pl = StringConcat(pl, NumberToString(OAIState.last_cache_hit))
+                        pl = StringConcat(pl, " out=")
+                        pl = StringConcat(pl, NumberToString(OAIState.last_output_tokens))
+                        CC_AgentLog(pl)
+                    }
+                }
                 CC_LogStageMemory("AFTER_API_STREAM")
             }
 
@@ -1944,10 +1965,10 @@ Function.CC_RunTurn {
                             } ElseBlock: {
                             CC_DebugLog("[STEP H7] Allocating err_holder and calling IPCDispatch.Dispatch\n")
                             err_holder = Allocate(8)
-                            StoreValue(err_holder, 0, "dword")
+                            WRMEM_32(err_holder, 0)
                             content = IPCDispatch.Dispatch(tname, tinput, tid, err_holder)
                             CC_DebugLog("[STEP H8] IPCDispatch.Dispatch returned!\n")
-                            is_err = Dereference(err_holder, "dword")
+                            is_err = RDMEM_32(err_holder)
                             Deallocate(err_holder, 8)
                             ok_flag = 1
                             }
@@ -1986,9 +2007,9 @@ Function.CC_RunTurn {
                                 JSON.SetString(park_args, "kind", "tool_result")
                                 JSON.SetString(park_args, "content", content)
                                 perr = Allocate(8)
-                                StoreValue(perr, 0, "dword")
+                                WRMEM_32(perr, 0)
                                 pgmem_ret = IPCDispatch.Dispatch("Pgmem", park_args, "", perr)
-                                park_failed = Dereference(perr, "dword")
+                                park_failed = RDMEM_32(perr)
                                 Deallocate(perr, 8)
                                 // Do not JSON.Free(park_args): SetString aliased
                                 // literals ("park", "tool_result") and `content`.
@@ -2015,10 +2036,10 @@ Function.CC_RunTurn {
                                     t_buf = Allocate(Add(CCConst.PARK_THRESHOLD, 1))
                                     k_cp = 0
                                     WhileLoop LessThan(k_cp, CCConst.PARK_THRESHOLD) {
-                                        SetByte(t_buf, k_cp, GetByte(content, k_cp))
+                                        WRMEM_8(t_buf, k_cp, RDMEM_8(content, k_cp))
                                         k_cp = Add(k_cp, 1)
                                     }
-                                    SetByte(t_buf, CCConst.PARK_THRESHOLD, 0)
+                                    WRMEM_8(t_buf, CCConst.PARK_THRESHOLD, 0)
                                     
                                     warn_msg = StringConcat("\n\n[WARNING: Output truncated to ", NumberToString(CCConst.PARK_THRESHOLD))
                                     warn_msg = StringConcat(warn_msg, " bytes. Full size: ")
@@ -2134,8 +2155,8 @@ Function.CC_RunDemo {
         UI.Init()
         UI.SessionHeader(0, 0, 0)
         UI.ChatTag("›", "read /etc/hostname", 6)
-        UI.ToolCallStart("Read", "/etc/hostname")
-        UI.ToolCallEnd(1)
+        UI.ToolCallStart("Read", "/etc/hostname", 1, 1)
+        UI.ToolCallEnd(1, 1, 1)
         UI.ChatPrintln("")
         UI.ChatPrintln("The file /etc/hostname contains: <hostname>")
         UI.ChatPrintln("")
@@ -2158,10 +2179,10 @@ Function.CC_RunModelScraper {
             sh_cmd = "python3 scripts/fetch_providers.py"
             sh_path = "/bin/sh"
             arg1 = "-c"
-            StoreValue(Add(argv, 0), sh_path)
-            StoreValue(Add(argv, 8), arg1)
-            StoreValue(Add(argv, 16), sh_cmd)
-            StoreValue(Add(argv, 24), 0)
+            WRMEM_64(Add(argv, 0), sh_path)
+            WRMEM_64(Add(argv, 8), arg1)
+            WRMEM_64(Add(argv, 16), sh_cmd)
+            WRMEM_64(Add(argv, 24), 0)
             envp = CC_BuildInheritedEnvp()
             SystemCall(CCSys.SYS_EXECVE, sh_path, argv, envp)
             SystemCall(CCSys.SYS_EXIT, 1, 0, 0, 0, 0)
@@ -2190,7 +2211,7 @@ Function.CC_PromptAddConnection {
         CC_WriteStdout("  Choice: ")
         kbuf = Allocate(8)
         CC_ReadStdinLine(kbuf, 8)
-        kind_ch = GetByte(kbuf, 0)
+        kind_ch = RDMEM_8(kbuf, 0)
         Deallocate(kbuf, 8)
         IfCondition EqualTo(kind_ch, 48) ThenBlock: { ReturnValue(0) }   // '0' cancel
 
@@ -2224,10 +2245,10 @@ Function.CC_PromptAddConnection {
         IfCondition EqualTo(kind_ch, 49) ThenBlock: {   // Anthropic — URL is fixed
             i = 0
             WhileLoop LessThan(i, StringLength(base_url_default)) {
-                SetByte(url_buf, i, GetByte(base_url_default, i))
+                WRMEM_8(url_buf, i, RDMEM_8(base_url_default, i))
                 i = Add(i, 1)
             }
-            SetByte(url_buf, i, 0)
+            WRMEM_8(url_buf, i, 0)
         } ElseBlock: {
             CC_WriteStdout("  Base URL (e.g. https://openrouter.ai/api  or  https://api.x.ai): ")
             CC_ReadStdinLine(url_buf, 128)
@@ -2418,7 +2439,7 @@ Function.CC_PromptModelFromProvider {
             CC_WriteStdout("  Choice [1]: ")
             mbuf = Allocate(64)
             CC_ReadStdinLine(mbuf, 64)
-            mch = GetByte(mbuf, 0)
+            mch = RDMEM_8(mbuf, 0)
             Deallocate(mbuf, 64)
             IfCondition Or(EqualTo(mch, 113), EqualTo(mch, 81)) ThenBlock: { ReturnValue(0) }
             IfCondition Or(EqualTo(mch, 109), EqualTo(mch, 77)) ThenBlock: {
@@ -2472,7 +2493,7 @@ Function.CC_PromptModelFromProvider {
 
         mbuf = Allocate(64)
         CC_ReadStdinLine(mbuf, 64)
-        mch = GetByte(mbuf, 0)
+        mch = RDMEM_8(mbuf, 0)
         mval = StringToNumber(mbuf)
         Deallocate(mbuf, 64)
 
@@ -2557,7 +2578,7 @@ Function.CC_PromptProvider {
             line_buf = Allocate(16)
             CC_ReadStdinLine(line_buf, 16)
             choice = StringToNumber(line_buf)
-            first_ch = GetByte(line_buf, 0)
+            first_ch = RDMEM_8(line_buf, 0)
             Deallocate(line_buf, 16)
 
             // Refresh models from API — 'r' or 'R'
@@ -2650,7 +2671,7 @@ Function.CC_RandomUint16 {
         IfCondition GreaterEqual(fd, 0) ThenBlock: {
             SystemCall(CCSys.SYS_READ, fd, buf, 2, 0, 0)
             SystemCall(CCSys.SYS_CLOSE, fd, 0, 0, 0, 0)
-            val = Add(GetByte(buf, 0), Multiply(GetByte(buf, 1), 256))
+            val = Add(RDMEM_8(buf, 0), Multiply(RDMEM_8(buf, 1), 256))
             Deallocate(buf, 2)
             ReturnValue(val)
         }
@@ -2684,7 +2705,7 @@ Function.CC_SessionIdSafe {
         IfCondition Or(LessThan(n, 1), GreaterThan(n, 80)) ThenBlock: { ReturnValue(0) }
         i = 0
         WhileLoop LessThan(i, n) {
-            c = GetByte(sid, i)
+            c = RDMEM_8(sid, i)
             okc = 0
             IfCondition And(GreaterEqual(c, 48), LessEqual(c, 57)) ThenBlock: { okc = 1 }
             IfCondition And(GreaterEqual(c, 65), LessEqual(c, 90)) ThenBlock: { okc = 1 }
@@ -2724,7 +2745,7 @@ Function.CC_SaveSessionToPgmem {
         JSON.SetString(h_args, "content", hist_json)
 
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         IPCDispatch.Dispatch("Pgmem", h_args, 0, perr)
         Deallocate(perr, 8)
 
@@ -2754,7 +2775,7 @@ Function.CC_SaveSessionToPgmem {
         JSON.SetString(m_args, "content", meta_json)
 
         perr2 = Allocate(8)
-        StoreValue(perr2, 0, "dword")
+        WRMEM_32(perr2, 0)
         IPCDispatch.Dispatch("Pgmem", m_args, 0, perr2)
         Deallocate(perr2, 8)
 
@@ -2766,7 +2787,7 @@ Function.CC_SaveSessionToPgmem {
         JSON.SetString(l_args, "scope", "persistent")
         JSON.SetString(l_args, "content", sid)
         perr3 = Allocate(8)
-        StoreValue(perr3, 0, "dword")
+        WRMEM_32(perr3, 0)
         IPCDispatch.Dispatch("Pgmem", l_args, 0, perr3)
         Deallocate(perr3, 8)
 
@@ -2791,9 +2812,9 @@ Function.CC_LoadSessionFromPgmem {
         JSON.SetString(h_args, "op", "pickup")
         JSON.SetString(h_args, "key", h_key)
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         h_resp = IPCDispatch.Dispatch("Pgmem", h_args, 0, perr)
-        err = Dereference(perr, "dword")
+        err = RDMEM_32(perr)
         Deallocate(perr, 8)
 
         IfCondition Or(EqualTo(err, 1), EqualTo(h_resp, 0)) ThenBlock: { ReturnValue(0) }
@@ -2810,9 +2831,9 @@ Function.CC_LoadSessionFromPgmem {
             JSON.SetString(m_args, "op", "pickup")
             JSON.SetString(m_args, "key", m_key)
             perr2 = Allocate(8)
-            StoreValue(perr2, 0, "dword")
+            WRMEM_32(perr2, 0)
             m_resp = IPCDispatch.Dispatch("Pgmem", m_args, 0, perr2)
-            err2 = Dereference(perr2, "dword")
+            err2 = RDMEM_32(perr2)
             Deallocate(perr2, 8)
 
             IfCondition And(EqualTo(err2, 0), NotEqual(m_resp, 0)) ThenBlock: {
@@ -2837,9 +2858,9 @@ Function.CC_ResumeLastSession {
         JSON.SetString(l_args, "op", "pickup")
         JSON.SetString(l_args, "key", "sessions:last")
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         last_sid = IPCDispatch.Dispatch("Pgmem", l_args, 0, perr)
-        err = Dereference(perr, "dword")
+        err = RDMEM_32(perr)
         Deallocate(perr, 8)
 
         IfCondition Or(EqualTo(err, 1), EqualTo(last_sid, 0)) ThenBlock: { ReturnValue(0) }
@@ -2858,9 +2879,9 @@ Function.CC_SelectAndLoadSession {
         JSON.SetString(s_args, "kind", "session_meta")
         JSON.SetString(s_args, "scope", "persistent")
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         resp = IPCDispatch.Dispatch("Pgmem", s_args, 0, perr)
-        err = Dereference(perr, "dword")
+        err = RDMEM_32(perr)
         Deallocate(perr, 8)
 
         IfCondition Or(EqualTo(err, 1), EqualTo(resp, 0)) ThenBlock: {
@@ -3001,7 +3022,7 @@ Function.CC_CompactSession {
         JSON.SetString(s_args, "content", hist_json)
 
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         IPCDispatch.Dispatch("Pgmem", s_args, 0, perr)
         Deallocate(perr, 8)
 
@@ -3037,7 +3058,7 @@ Function.CC_PromptSessionMenu {
         choice = 1
         first_ch = 0
         IfCondition GreaterThan(n, 0) ThenBlock: {
-            first_ch = GetByte(buf, 0)
+            first_ch = RDMEM_8(buf, 0)
             IfCondition Or(EqualTo(first_ch, 113), EqualTo(first_ch, 81)) ThenBlock: {
                 Deallocate(buf, 64)
                 ReturnValue(0)
@@ -3150,7 +3171,7 @@ Function.CC_RunAuth {
                 ans = Allocate(16)
                 n = CC_ReadStdinLine(ans, 16)
                 IfCondition GreaterThan(n, 0) ThenBlock: {
-                    first = GetByte(ans, 0)
+                    first = RDMEM_8(ans, 0)
                     IfCondition Or(EqualTo(first, 121), EqualTo(first, 89)) ThenBlock: {
                         ok = 0
                         IfCondition EqualTo(is_google, 1) ThenBlock: {
@@ -3235,7 +3256,7 @@ Function.CC_RunAuth {
                 ans = Allocate(16)
                 n_ans = CC_ReadStdinLine(ans, 16)
                 IfCondition GreaterThan(n_ans, 0) ThenBlock: {
-                    first_ch = GetByte(ans, 0)
+                    first_ch = RDMEM_8(ans, 0)
                     IfCondition Or(EqualTo(first_ch, 114), EqualTo(first_ch, 82)) ThenBlock: {
                         SystemCall(87, cfg_path, 0, 0, 0, 0)
                         SystemCall(87, client_path, 0, 0, 0, 0)
@@ -3264,7 +3285,7 @@ Function.CC_RegisterOneTool {
         res = IPCDispatch.RegisterTool(name, path, binary)
         // Carriage return + ANSI Erase Line
         buf = Allocate(16)
-        SetByte(buf,0,13) SetByte(buf,1,27) SetByte(buf,2,91) SetByte(buf,3,50) SetByte(buf,4,75) SetByte(buf,5,0)
+        WRMEM_8(buf,0,13) WRMEM_8(buf,1,27) WRMEM_8(buf,2,91) WRMEM_8(buf,3,50) WRMEM_8(buf,4,75) WRMEM_8(buf,5,0)
         CC_WriteStdout(buf)
         Deallocate(buf, 16)
         IfCondition EqualTo(res, 0) ThenBlock: {
@@ -3299,7 +3320,7 @@ Function.CC_LoadManifest {
             Deallocate(buf, 32768)
             ReturnValue(0)
         }
-        SetByte(buf, n, 0)
+        WRMEM_8(buf, n, 0)
         parsed = ParseJSON(buf)
         IfCondition EqualTo(parsed, 0) ThenBlock: {
             CC_WriteStdout("[tools] WARN: cc_tools.json parse failed\n")
@@ -3376,9 +3397,9 @@ Function.CC_ListSessionsTUI {
         JSON.SetString(s_args, "kind", "session_meta")
         JSON.SetString(s_args, "scope", "persistent")
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         resp = IPCDispatch.Dispatch("Pgmem", s_args, 0, perr)
-        err = Dereference(perr, "dword")
+        err = RDMEM_32(perr)
         Deallocate(perr, 8)
 
         IfCondition Or(EqualTo(err, 1), EqualTo(resp, 0)) ThenBlock: {
@@ -3456,9 +3477,9 @@ Function.CC_ChatLoop {
             // Detect Bracketed Paste Start: \e[200~
             has_start = 0
             IfCondition GreaterEqual(n, 6) ThenBlock: {
-                IfCondition And(EqualTo(GetByte(line,0),27), EqualTo(GetByte(line,1),91)) ThenBlock: {
-                    IfCondition And(EqualTo(GetByte(line,2),50), EqualTo(GetByte(line,3),48)) ThenBlock: {
-                        IfCondition And(EqualTo(GetByte(line,4),48), EqualTo(GetByte(line,5),126)) ThenBlock: {
+                IfCondition And(EqualTo(RDMEM_8(line,0),27), EqualTo(RDMEM_8(line,1),91)) ThenBlock: {
+                    IfCondition And(EqualTo(RDMEM_8(line,2),50), EqualTo(RDMEM_8(line,3),48)) ThenBlock: {
+                        IfCondition And(EqualTo(RDMEM_8(line,4),48), EqualTo(RDMEM_8(line,5),126)) ThenBlock: {
                             has_start = 1
                         }
                     }
@@ -3470,9 +3491,9 @@ Function.CC_ChatLoop {
             end_idx = 0
             i = 0
             WhileLoop LessEqual(i, Subtract(n, 6)) {
-                IfCondition And(EqualTo(GetByte(line,i),27), EqualTo(GetByte(line,Add(i,1)),91)) ThenBlock: {
-                    IfCondition And(EqualTo(GetByte(line,Add(i,2)),50), EqualTo(GetByte(line,Add(i,3)),48)) ThenBlock: {
-                        IfCondition And(EqualTo(GetByte(line,Add(i,4)),49), EqualTo(GetByte(line,Add(i,5)),126)) ThenBlock: {
+                IfCondition And(EqualTo(RDMEM_8(line,i),27), EqualTo(RDMEM_8(line,Add(i,1)),91)) ThenBlock: {
+                    IfCondition And(EqualTo(RDMEM_8(line,Add(i,2)),50), EqualTo(RDMEM_8(line,Add(i,3)),48)) ThenBlock: {
+                        IfCondition And(EqualTo(RDMEM_8(line,Add(i,4)),49), EqualTo(RDMEM_8(line,Add(i,5)),126)) ThenBlock: {
                             has_end = 1
                             end_idx = i
                             BreakLoop
@@ -3493,7 +3514,7 @@ Function.CC_ChatLoop {
                     MemoryCopy(Add(paste_buf, paste_used), Add(line, chunk_start), chunk_len)
                     paste_used = Add(paste_used, chunk_len)
                 }
-                IfCondition EqualTo(paste_active, 1) ThenBlock: { SetByte(paste_buf, paste_used, 10) paste_used = Add(paste_used, 1) ContinueLoop }
+                IfCondition EqualTo(paste_active, 1) ThenBlock: { WRMEM_8(paste_buf, paste_used, 10) paste_used = Add(paste_used, 1) ContinueLoop }
             } ElseBlock: {
                 IfCondition EqualTo(paste_active, 1) ThenBlock: {
                     chunk_start = 0
@@ -3503,12 +3524,12 @@ Function.CC_ChatLoop {
                         MemoryCopy(Add(paste_buf, paste_used), Add(line, chunk_start), chunk_len)
                         paste_used = Add(paste_used, chunk_len)
                     }
-                    IfCondition EqualTo(paste_active, 1) ThenBlock: { SetByte(paste_buf, paste_used, 10) paste_used = Add(paste_used, 1) ContinueLoop }
+                    IfCondition EqualTo(paste_active, 1) ThenBlock: { WRMEM_8(paste_buf, paste_used, 10) paste_used = Add(paste_used, 1) ContinueLoop }
                 }
             }
 
             IfCondition And(EqualTo(paste_active, 0), GreaterThan(paste_used, 0)) ThenBlock: {
-                SetByte(paste_buf, paste_used, 0)
+                WRMEM_8(paste_buf, paste_used, 0)
                 paste_copy = CC_StrDup(paste_buf)
                 paste_used = 0
                 CC_SessionLogUser(paste_copy)
@@ -3534,7 +3555,7 @@ Function.CC_ChatLoop {
                 }
                 IfCondition EqualTo(CC_StartsWith(line, "/save "), 1) ThenBlock: {
                     save_path = Add(line, 6)
-                    WhileLoop EqualTo(GetByte(save_path, 0), 32) {
+                    WhileLoop EqualTo(RDMEM_8(save_path, 0), 32) {
                         save_path = Add(save_path, 1)
                     }
                     CC_SavePinned(save_path)
@@ -3587,10 +3608,10 @@ Function.CC_ChatLoop {
                     undo_pfx = Allocate(7)
                     undo_k = 0
                     WhileLoop LessThan(undo_k, 6) {
-                        SetByte(undo_pfx, undo_k, GetByte(line, undo_k))
+                        WRMEM_8(undo_pfx, undo_k, RDMEM_8(line, undo_k))
                         undo_k = Add(undo_k, 1)
                     }
-                    SetByte(undo_pfx, 6, 0)
+                    WRMEM_8(undo_pfx, 6, 0)
                     IfCondition EqualTo(StringCompare(undo_pfx, "/undo "), 0) ThenBlock: {
                         undo_rest = Add(line, 6)
                         undo_steps = StringToInt(undo_rest)
@@ -3607,9 +3628,9 @@ Function.CC_ChatLoop {
                         JSON.SetNumber(undo_args, "steps", undo_steps)
                     }
                     undo_perr = Allocate(8)
-                    StoreValue(undo_perr, 0, "dword")
+                    WRMEM_32(undo_perr, 0)
                     undo_res = IPCDispatch.Dispatch("Undo", undo_args, "undo_cmd", undo_perr)
-                    undo_perr_val = Dereference(undo_perr, "dword")
+                    undo_perr_val = RDMEM_32(undo_perr)
                     Deallocate(undo_perr, 8)
                     IfCondition NotEqual(undo_res, 0) ThenBlock: {
                         UI.ChatPrintln(undo_res)
@@ -3627,10 +3648,10 @@ Function.CC_ChatLoop {
                     redo_pfx = Allocate(7)
                     redo_k = 0
                     WhileLoop LessThan(redo_k, 6) {
-                        SetByte(redo_pfx, redo_k, GetByte(line, redo_k))
+                        WRMEM_8(redo_pfx, redo_k, RDMEM_8(line, redo_k))
                         redo_k = Add(redo_k, 1)
                     }
-                    SetByte(redo_pfx, 6, 0)
+                    WRMEM_8(redo_pfx, 6, 0)
                     IfCondition EqualTo(StringCompare(redo_pfx, "/redo "), 0) ThenBlock: {
                         redo_rest = Add(line, 6)
                         redo_steps = StringToInt(redo_rest)
@@ -3644,9 +3665,9 @@ Function.CC_ChatLoop {
                     JSON.SetString(redo_args, "op", "redo")
                     JSON.SetNumber(redo_args, "steps", redo_steps)
                     redo_perr = Allocate(8)
-                    StoreValue(redo_perr, 0, "dword")
+                    WRMEM_32(redo_perr, 0)
                     redo_res = IPCDispatch.Dispatch("Undo", redo_args, "redo_cmd", redo_perr)
-                    redo_perr_val = Dereference(redo_perr, "dword")
+                    redo_perr_val = RDMEM_32(redo_perr)
                     Deallocate(redo_perr, 8)
                     IfCondition NotEqual(redo_res, 0) ThenBlock: {
                         UI.ChatPrintln(redo_res)
@@ -3668,10 +3689,10 @@ Function.CC_ChatLoop {
                     pfx8 = Allocate(9)
                     k8 = 0
                     WhileLoop LessThan(k8, 8) {
-                        SetByte(pfx8, k8, GetByte(line, k8))
+                        WRMEM_8(pfx8, k8, RDMEM_8(line, k8))
                         k8 = Add(k8, 1)
                     }
-                    SetByte(pfx8, 8, 0)
+                    WRMEM_8(pfx8, 8, 0)
                     IfCondition EqualTo(StringCompare(pfx8, "/resume "), 0) ThenBlock: {
                         target_sid = Add(line, 8)
                         ok = CC_LoadSessionFromPgmem(target_sid)
@@ -3687,19 +3708,19 @@ Function.CC_ChatLoop {
                     pfx7 = Allocate(8)
                     k7 = 0
                     WhileLoop LessThan(k7, 7) {
-                        SetByte(pfx7, k7, GetByte(line, k7))
+                        WRMEM_8(pfx7, k7, RDMEM_8(line, k7))
                         k7 = Add(k7, 1)
                     }
-                    SetByte(pfx7, 7, 0)
+                    WRMEM_8(pfx7, 7, 0)
                     IfCondition EqualTo(StringCompare(pfx7, "/image "), 0) ThenBlock: {
                         img_target = Add(line, 7)
                         UI.ChatTag("→", StringConcat("Analyzing image via Vision tool: ", img_target), 2)
                         v_args = JSON.NewObject()
                         JSON.SetString(v_args, "path", img_target)
                         perr = Allocate(8)
-                        StoreValue(perr, 0, "dword")
+                        WRMEM_32(perr, 0)
                         v_res = IPCDispatch.Dispatch("Vision", v_args, "vision_cmd", perr)
-                        perr_val = Dereference(perr, "dword")
+                        perr_val = RDMEM_32(perr)
                         Deallocate(perr, 8)
                         IfCondition NotEqual(v_res, 0) ThenBlock: {
                             UI.ChatPrintln(v_res)
@@ -3772,10 +3793,10 @@ Function.CC_ChatLoop {
                     _pp_pfx = Allocate(10)
                     _pp_k = 0
                     WhileLoop LessThan(_pp_k, 9) {
-                        SetByte(_pp_pfx, _pp_k, GetByte(line, _pp_k))
+                        WRMEM_8(_pp_pfx, _pp_k, RDMEM_8(line, _pp_k))
                         _pp_k = Add(_pp_k, 1)
                     }
-                    SetByte(_pp_pfx, 9, 0)
+                    WRMEM_8(_pp_pfx, 9, 0)
                     IfCondition EqualTo(StringCompare(_pp_pfx, "/project "), 0) ThenBlock: {
                         _pname = Add(line, 9)
                         UI.SetProjectThread(_pname, 0)
@@ -3786,7 +3807,7 @@ Function.CC_ChatLoop {
                         JSON.SetString(_pp_args, "content", _pname)
                         JSON.SetString(_pp_args, "scope", "persistent")
                         _pp_perr = Allocate(8)
-                        StoreValue(_pp_perr, 0, "dword")
+                        WRMEM_32(_pp_perr, 0)
                         IPCDispatch.Dispatch("Pgmem", _pp_args, 0, _pp_perr)
                         Deallocate(_pp_perr, 8)
                         UI.ChatTag("✓", StringConcat("Project: ", _pname), 2)
@@ -3808,10 +3829,10 @@ Function.CC_ChatLoop {
                     _th_pfx = Allocate(9)
                     _th_k = 0
                     WhileLoop LessThan(_th_k, 8) {
-                        SetByte(_th_pfx, _th_k, GetByte(line, _th_k))
+                        WRMEM_8(_th_pfx, _th_k, RDMEM_8(line, _th_k))
                         _th_k = Add(_th_k, 1)
                     }
-                    SetByte(_th_pfx, 8, 0)
+                    WRMEM_8(_th_pfx, 8, 0)
                     IfCondition EqualTo(StringCompare(_th_pfx, "/thread "), 0) ThenBlock: {
                         _tname = Add(line, 8)
                         UI.SetProjectThread(0, _tname)
@@ -3822,7 +3843,7 @@ Function.CC_ChatLoop {
                         JSON.SetString(_th_args, "content", _tname)
                         JSON.SetString(_th_args, "scope", "persistent")
                         _th_perr = Allocate(8)
-                        StoreValue(_th_perr, 0, "dword")
+                        WRMEM_32(_th_perr, 0)
                         IPCDispatch.Dispatch("Pgmem", _th_args, 0, _th_perr)
                         Deallocate(_th_perr, 8)
                         UI.ChatTag("✓", StringConcat("Thread: ", _tname), 2)
@@ -3849,7 +3870,7 @@ Function.CC_ChatLoop {
                     JSON.SetString(clr_args, "content", "")
                     JSON.SetString(clr_args, "scope", "global")
                     clr_perr = Allocate(8)
-                    StoreValue(clr_perr, 0, "dword")
+                    WRMEM_32(clr_perr, 0)
                     IPCDispatch.Dispatch("Pgmem", clr_args, 0, clr_perr)
                     Deallocate(clr_perr, 8)
                     CCConst.PROJ_PROMPT = 0
@@ -3875,10 +3896,10 @@ Function.CC_ChatLoop {
                     sp_pfx = Allocate(16)
                     sp_k = 0
                     WhileLoop LessThan(sp_k, 15) {
-                        SetByte(sp_pfx, sp_k, GetByte(line, sp_k))
+                        WRMEM_8(sp_pfx, sp_k, RDMEM_8(line, sp_k))
                         sp_k = Add(sp_k, 1)
                     }
-                    SetByte(sp_pfx, 15, 0)
+                    WRMEM_8(sp_pfx, 15, 0)
                     IfCondition EqualTo(StringCompare(sp_pfx, "/sysprompt set "), 0) ThenBlock: {
                         prompt_text = Add(line, 15)
                         sp_args = JSON.NewObject()
@@ -3888,9 +3909,9 @@ Function.CC_ChatLoop {
                         JSON.SetString(sp_args, "content", prompt_text)
                         JSON.SetString(sp_args, "scope", "global")
                         sp_perr = Allocate(8)
-                        StoreValue(sp_perr, 0, "dword")
+                        WRMEM_32(sp_perr, 0)
                         IPCDispatch.Dispatch("Pgmem", sp_args, 0, sp_perr)
-                        sp_err = Dereference(sp_perr, "dword")
+                        sp_err = RDMEM_32(sp_perr)
                         Deallocate(sp_perr, 8)
                         IfCondition EqualTo(sp_err, 1) ThenBlock: {
                             UI.ChatTag("✗", "Failed to save — is pgmem running?", 1)
@@ -3925,10 +3946,10 @@ Function.CC_ChatLoop {
                     pfx7 = Allocate(8)
                     k7 = 0
                     WhileLoop LessThan(k7, 7) {
-                        SetByte(pfx7, k7, GetByte(line, k7))
+                        WRMEM_8(pfx7, k7, RDMEM_8(line, k7))
                         k7 = Add(k7, 1)
                     }
-                    SetByte(pfx7, 7, 0)
+                    WRMEM_8(pfx7, 7, 0)
                     IfCondition EqualTo(StringCompare(pfx7, "/model "), 0) ThenBlock: {
                         new_model = Add(line, 7)
                         SelectedProvider.default_model = new_model
@@ -3950,10 +3971,10 @@ Function.CC_ChatLoop {
                     pfx11 = Allocate(12)
                     k11 = 0
                     WhileLoop LessThan(k11, 11) {
-                        SetByte(pfx11, k11, GetByte(line, k11))
+                        WRMEM_8(pfx11, k11, RDMEM_8(line, k11))
                         k11 = Add(k11, 1)
                     }
-                    SetByte(pfx11, 11, 0)
+                    WRMEM_8(pfx11, 11, 0)
                     IfCondition EqualTo(StringCompare(pfx11, "/reasoning "), 0) ThenBlock: {
                         re_val = Add(line, 11)
                         IfCondition EqualTo(StringCompare(re_val, "off"), 0) ThenBlock: {
@@ -3974,7 +3995,7 @@ Function.CC_ChatLoop {
                 }
                 // Treat anything else as a chat turn
                 IfCondition GreaterThan(n, 0) ThenBlock: {
-                    first = GetByte(line, 0)
+                    first = RDMEM_8(line, 0)
                     IfCondition And(NotEqual(first, 47), EqualTo(CC_StartsWith(line, "save this"), 0)) ThenBlock: {
                         CC_SessionLogUser(line)
                         History.AppendUser(line)
@@ -4008,20 +4029,20 @@ Function.CC_ReadArgValue {
             Deallocate(buf, 16384)
             ReturnValue(0)
         }
-        SetByte(buf, n, 0)
+        WRMEM_8(buf, n, 0)
         flag_len = StringLength(flag)
         i = 0
         WhileLoop LessThan(i, n) {
             match = 1
             j = 0
             WhileLoop LessThan(j, flag_len) {
-                IfCondition NotEqual(GetByte(buf, Add(i, j)), GetByte(flag, j)) ThenBlock: {
+                IfCondition NotEqual(RDMEM_8(buf, Add(i, j)), RDMEM_8(flag, j)) ThenBlock: {
                     match = 0
                     BreakLoop
                 }
                 j = Add(j, 1)
             }
-            IfCondition And(EqualTo(match, 1), EqualTo(GetByte(buf, Add(i, flag_len)), 0)) ThenBlock: {
+            IfCondition And(EqualTo(match, 1), EqualTo(RDMEM_8(buf, Add(i, flag_len)), 0)) ThenBlock: {
                 val_start = Add(i, Add(flag_len, 1))
                 IfCondition GreaterEqual(val_start, n) ThenBlock: {
                     Deallocate(buf, 16384)
@@ -4029,22 +4050,22 @@ Function.CC_ReadArgValue {
                 }
                 val_end = val_start
                 WhileLoop LessThan(val_end, n) {
-                    IfCondition EqualTo(GetByte(buf, val_end), 0) ThenBlock: { BreakLoop }
+                    IfCondition EqualTo(RDMEM_8(buf, val_end), 0) ThenBlock: { BreakLoop }
                     val_end = Add(val_end, 1)
                 }
                 val_len = Subtract(val_end, val_start)
                 out = Allocate(Add(val_len, 1))
                 k = 0
                 WhileLoop LessThan(k, val_len) {
-                    SetByte(out, k, GetByte(buf, Add(val_start, k)))
+                    WRMEM_8(out, k, RDMEM_8(buf, Add(val_start, k)))
                     k = Add(k, 1)
                 }
-                SetByte(out, val_len, 0)
+                WRMEM_8(out, val_len, 0)
                 Deallocate(buf, 16384)
                 ReturnValue(out)
             }
             WhileLoop LessThan(i, n) {
-                IfCondition EqualTo(GetByte(buf, i), 0) ThenBlock: { BreakLoop }
+                IfCondition EqualTo(RDMEM_8(buf, i), 0) ThenBlock: { BreakLoop }
                 i = Add(i, 1)
             }
             i = Add(i, 1)
@@ -4064,15 +4085,15 @@ Function.CC_ChdirToBinDir {
             Deallocate(buf, 4096)
             ReturnValue(0)
         }
-        SetByte(buf, n, 0)
+        WRMEM_8(buf, n, 0)
         last_slash = -1
         k = 0
         WhileLoop LessThan(k, n) {
-            IfCondition EqualTo(GetByte(buf, k), 47) ThenBlock: { last_slash = k }
+            IfCondition EqualTo(RDMEM_8(buf, k), 47) ThenBlock: { last_slash = k }
             k = Add(k, 1)
         }
         IfCondition GreaterEqual(last_slash, 0) ThenBlock: {
-            SetByte(buf, last_slash, 0)
+            WRMEM_8(buf, last_slash, 0)
             SystemCall(CCSys.SYS_CHDIR, buf, 0, 0, 0, 0)
         }
         Deallocate(buf, 4096)
@@ -4094,25 +4115,25 @@ Function.CC_HasArg {
             Deallocate(buf, 16384)
             ReturnValue(0)
         }
-        SetByte(buf, n, 0)
+        WRMEM_8(buf, n, 0)
         flag_len = StringLength(flag)
         i = 0
         WhileLoop LessThan(i, n) {
             match = 1
             j = 0
             WhileLoop LessThan(j, flag_len) {
-                IfCondition NotEqual(GetByte(buf, Add(i, j)), GetByte(flag, j)) ThenBlock: {
+                IfCondition NotEqual(RDMEM_8(buf, Add(i, j)), RDMEM_8(flag, j)) ThenBlock: {
                     match = 0
                     BreakLoop
                 }
                 j = Add(j, 1)
             }
-            IfCondition And(EqualTo(match, 1), EqualTo(GetByte(buf, Add(i, flag_len)), 0)) ThenBlock: {
+            IfCondition And(EqualTo(match, 1), EqualTo(RDMEM_8(buf, Add(i, flag_len)), 0)) ThenBlock: {
                 Deallocate(buf, 16384)
                 ReturnValue(1)
             }
             WhileLoop LessThan(i, n) {
-                IfCondition EqualTo(GetByte(buf, i), 0) ThenBlock: { BreakLoop }
+                IfCondition EqualTo(RDMEM_8(buf, i), 0) ThenBlock: { BreakLoop }
                 i = Add(i, 1)
             }
             i = Add(i, 1)
@@ -4134,7 +4155,7 @@ Function.CC_ReadStdinAll {
             IfCondition LessEqual(n, 0) ThenBlock: { BreakLoop }
             total = Add(total, n)
         }
-        SetByte(buf, total, 0)
+        WRMEM_8(buf, total, 0)
         ReturnValue(total)
     }
 }
@@ -4238,8 +4259,8 @@ Function.CC_SetupAgentProvider {
         // Find ':' separator
         colon_pos = -1
         ci = 0
-        WhileLoop NotEqual(GetByte(spec, ci), 0) {
-            IfCondition EqualTo(GetByte(spec, ci), 58) ThenBlock: {
+        WhileLoop NotEqual(RDMEM_8(spec, ci), 0) {
+            IfCondition EqualTo(RDMEM_8(spec, ci), 58) ThenBlock: {
                 colon_pos = ci
                 BreakLoop
             }
@@ -4250,10 +4271,10 @@ Function.CC_SetupAgentProvider {
             prov_buf = Allocate(64)
             pk = 0
             WhileLoop LessThan(pk, colon_pos) {
-                SetByte(prov_buf, pk, GetByte(spec, pk))
+                WRMEM_8(prov_buf, pk, RDMEM_8(spec, pk))
                 pk = Add(pk, 1)
             }
-            SetByte(prov_buf, colon_pos, 0)
+            WRMEM_8(prov_buf, colon_pos, 0)
             prov_name = prov_buf
         }
 
@@ -4359,9 +4380,9 @@ Function.CC_PgmemPickupKey {
         JSON.SetString(args, "op", "pickup")
         JSON.SetString(args, "key", key)
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         resp = IPCDispatch.Dispatch("Pgmem", args, 0, perr)
-        err = Dereference(perr, "dword")
+        err = RDMEM_32(perr)
         Deallocate(perr, 8)
         IfCondition EqualTo(err, 1) ThenBlock: { ReturnValue(0) }
         IfCondition EqualTo(resp, 0) ThenBlock: { ReturnValue(0) }
@@ -4381,13 +4402,13 @@ Function.CC_SanitizeOneLine {
         out = Allocate(Add(n, 1))
         i = 0
         WhileLoop LessThan(i, n) {
-            c = GetByte(src, i)
+            c = RDMEM_8(src, i)
             IfCondition EqualTo(c, 10) ThenBlock: { c = 32 }
             IfCondition EqualTo(c, 13) ThenBlock: { c = 32 }
-            SetByte(out, i, c)
+            WRMEM_8(out, i, c)
             i = Add(i, 1)
         }
-        SetByte(out, n, 0)
+        WRMEM_8(out, n, 0)
         ReturnValue(out)
     }
 }
@@ -4416,13 +4437,13 @@ Function.CC_ReadAppFile {
         n = SystemCall(CCSys.SYS_READ, fd, buf, Subtract(maxlen, 1), 0, 0)
         SystemCall(CCSys.SYS_CLOSE, fd, 0, 0, 0, 0)
         IfCondition LessEqual(n, 0) ThenBlock: {
-            SetByte(buf, 0, 0)
+            WRMEM_8(buf, 0, 0)
             ReturnValue(0)
         }
-        WhileLoop And(GreaterThan(n, 0), Or(EqualTo(GetByte(buf, Subtract(n, 1)), 10), EqualTo(GetByte(buf, Subtract(n, 1)), 13))) {
+        WhileLoop And(GreaterThan(n, 0), Or(EqualTo(RDMEM_8(buf, Subtract(n, 1)), 10), EqualTo(RDMEM_8(buf, Subtract(n, 1)), 13))) {
             n = Subtract(n, 1)
         }
-        SetByte(buf, n, 0)
+        WRMEM_8(buf, n, 0)
         ReturnValue(n)
     }
 }
@@ -4509,9 +4530,9 @@ Function.CC_WritePickupSnapshot {
         JSON.SetString(s_args, "kind", "session_meta")
         JSON.SetString(s_args, "scope", "persistent")
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         resp = IPCDispatch.Dispatch("Pgmem", s_args, 0, perr)
-        err = Dereference(perr, "dword")
+        err = RDMEM_32(perr)
         Deallocate(perr, 8)
         IfCondition EqualTo(err, 1) ThenBlock: {
             out = StringConcat(out, "E pgmem not attached\n")
@@ -4709,15 +4730,15 @@ Function.CC_ReapChildren {
         i = 0
         WhileLoop LessThan(i, CCRunState.child_count) {
             slot = Multiply(i, 8)
-            pid = Dereference(Add(CCRunState.child_pids, slot))
+            pid = RDMEM_64(Add(CCRunState.child_pids, slot))
             IfCondition GreaterThan(pid, 0) ThenBlock: {
-                StoreValue(st, 0)
+                WRMEM_64(st, 0)
                 wr = SystemCall(CCSys.SYS_WAIT4, pid, st, 1, 0, 0)
                 IfCondition GreaterThan(wr, 0) ThenBlock: {
-                    StoreValue(Add(CCRunState.child_pids, slot), 0)
+                    WRMEM_64(Add(CCRunState.child_pids, slot), 0)
                 }
                 IfCondition EqualTo(wr, -10) ThenBlock: {
-                    StoreValue(Add(CCRunState.child_pids, slot), 0)
+                    WRMEM_64(Add(CCRunState.child_pids, slot), 0)
                 }
             }
             i = Add(i, 1)
@@ -4732,7 +4753,7 @@ Function.CC_HostArmSig {
     Output: Integer
     Body: {
         mask = Allocate(8)
-        StoreValue(mask, 16386)
+        WRMEM_64(mask, 16386)
         SystemCall(CCSys.SYS_RT_SIGPROCMASK, 0, mask, 0, 8, 0)
         sfd = SystemCall(CCSys.SYS_SIGNALFD, -1, mask, 8, 526336, 0)
         IfCondition LessThan(sfd, 0) ThenBlock: {
@@ -4774,7 +4795,7 @@ Function.CC_HostShutdown {
         CC_KillAllChildren()
         st = Allocate(8)
         WhileLoop 1 {
-            StoreValue(st, 0)
+            WRMEM_64(st, 0)
             wr = SystemCall(CCSys.SYS_WAIT4, -1, st, 1, 0, 0)
             IfCondition LessEqual(wr, 0) ThenBlock: { BreakLoop }
         }
@@ -4829,7 +4850,7 @@ Function.CC_AgentLog {
         alen = StringLength(msg)
         SystemCall(CCSys.SYS_WRITE, 2, msg, alen, 0, 0)
         anl = Allocate(4)
-        SetByte(anl, 0, 10) SetByte(anl, 1, 0)
+        WRMEM_8(anl, 0, 10) WRMEM_8(anl, 1, 0)
         SystemCall(CCSys.SYS_WRITE, 2, anl, 1, 0, 0)
         Deallocate(anl, 4)
     }
@@ -4856,9 +4877,9 @@ Function.CC_FormatSessionList {
         JSON.SetString(s_args, "kind", "session_meta")
         JSON.SetString(s_args, "scope", "persistent")
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         resp = IPCDispatch.Dispatch("Pgmem", s_args, 0, perr)
-        err = Dereference(perr, "dword")
+        err = RDMEM_32(perr)
         Deallocate(perr, 8)
         IfCondition EqualTo(err, 1) ThenBlock: {
             ReturnValue("Sessions unavailable (pgmem not attached).")
@@ -4931,10 +4952,10 @@ Function.CC_TrySessionCmd {
         IfCondition EqualTo(prompt, 0) ThenBlock: { ReturnValue(0) }
         ntrim = StringLength(prompt)
         WhileLoop GreaterThan(ntrim, 0) {
-            ctrim = GetByte(prompt, Subtract(ntrim, 1))
+            ctrim = RDMEM_8(prompt, Subtract(ntrim, 1))
             IfCondition Or(EqualTo(ctrim, 10), EqualTo(ctrim, 13)) ThenBlock: {
                 ntrim = Subtract(ntrim, 1)
-                SetByte(prompt, ntrim, 0)
+                WRMEM_8(prompt, ntrim, 0)
             } ElseBlock: { BreakLoop }
         }
         IfCondition EqualTo(StringCompare(prompt, "/sessions"), 0) ThenBlock: {
@@ -5035,7 +5056,9 @@ Function.CC_TrySessionCmd {
 Function.CC_RunAgentMode {
     Input: prompt: Address
     Body: {
-        CC_AgentLog("[worker] CC_RunAgentMode starting")
+        rid = CC_GetEnv("HALCODE_REQUEST_ID")
+        IfCondition EqualTo(CC_SessionIdSafe(rid), 0) ThenBlock: { rid = "none" }
+        CC_AgentLog(StringConcat("[worker] CC_RunAgentMode starting rid=", rid))
         CCRunState.auto_approve = 1
 
         // Redirect stdout → /dev/null so all TUI/ANSI output is discarded
@@ -5072,6 +5095,7 @@ Function.CC_RunAgentMode {
             CC_AgentLog(StringConcat("[worker] CC_RunTurn complete ok=", NumberToString(turn_ok)))
             IfCondition EqualTo(turn_ok, 0) ThenBlock: {
                 CC_AgentLog("[worker] turn failed — stopping")
+                CCRunState.agent_failed = 1
                 agent_keep_going = 0
             }
 
@@ -5132,6 +5156,24 @@ Function.CC_RunAgentMode {
             i = Subtract(i, 1)
         }
 
+        // The walk above finds the previous turn's answer when this turn failed.
+        IfCondition EqualTo(CCRunState.agent_failed, 1) ThenBlock: {
+            result = StringConcat("[error] provider request failed (HTTP ", NumberToString(CCRunState.http_status))
+            result = StringConcat(result, ")")
+            IfCondition NotEqual(CCHttpDiag.buf, 0) ThenBlock: {
+                IfCondition GreaterThan(StringLength(Add(CCHttpDiag.buf, 128)), 0) ThenBlock: {
+                    result = StringConcat(result, ": ")
+                    result = StringConcat(result, Add(CCHttpDiag.buf, 128))
+                }
+                // A 401 body can quote part of the API key.
+                IfCondition NotEqual(CCRunState.http_status, 401) ThenBlock: {
+                    IfCondition GreaterThan(RDMEM_8(CCHttpDiag.buf, 512), 0) ThenBlock: {
+                        result = StringConcat(result, ": ")
+                        result = StringConcat(result, Add(CCHttpDiag.buf, 512))
+                    }
+                }
+            }
+        }
         CC_AgentLog(StringConcat("[worker] result chars=", NumberToString(StringLength(result))))
         IfCondition EqualTo(result, 0) ThenBlock: { result = "" }
         IfCondition EqualTo(Backend.HitLength(), 1) ThenBlock: {
@@ -5153,6 +5195,7 @@ Function.CC_RunAgentMode {
         IfCondition EqualTo(sid_ok, 1) ThenBlock: {
             CC_WriteAppFile("/tmp/halcode_app/session.txt", sid_out)
         }
+        CC_AgentLog(StringConcat("[worker] finished rid=", rid))
         CC_AgentLog("[worker] done")
     }
 }
@@ -5205,9 +5248,9 @@ Function.CCFan_WorkerEntry {
             Mutex_Unlock(m)
 
             IfCondition GreaterEqual(my_job, 0) ThenBlock: {
-                s = Dereference(Add(CCFanState.jobs, Multiply(my_job, 8)))
+                s = RDMEM_64(Add(CCFanState.jobs, Multiply(my_job, 8)))
                 slen = StringLength(s)
-                StoreValue(Add(CCFanState.results, Multiply(my_job, 8)), slen)
+                WRMEM_64(Add(CCFanState.results, Multiply(my_job, 8)), slen)
                 Mutex_Lock(m)
                 CCFanState.completed = Add(CCFanState.completed, 1)
                 Mutex_Unlock(m)
@@ -5250,7 +5293,7 @@ Function.CCFan_Init {
                 CCFanState.active = 0
                 ReturnValue(0)
             }
-            StoreValue(Add(CCFanState.tids, Multiply(i, 8)), tid)
+            WRMEM_64(Add(CCFanState.tids, Multiply(i, 8)), tid)
             i = Add(i, 1)
         }
         ReturnValue(1)
@@ -5270,8 +5313,8 @@ Function.CCFan_RunBatch {
 
         i = 0
         WhileLoop LessThan(i, count) {
-            s = Dereference(Add(strs, Multiply(i, 8)))
-            StoreValue(Add(CCFanState.jobs, Multiply(i, 8)), s)
+            s = RDMEM_64(Add(strs, Multiply(i, 8)))
+            WRMEM_64(Add(CCFanState.jobs, Multiply(i, 8)), s)
             i = Add(i, 1)
         }
 
@@ -5285,8 +5328,8 @@ Function.CCFan_RunBatch {
 
         i = 0
         WhileLoop LessThan(i, count) {
-            r = Dereference(Add(CCFanState.results, Multiply(i, 8)))
-            StoreValue(Add(out, Multiply(i, 8)), r)
+            r = RDMEM_64(Add(CCFanState.results, Multiply(i, 8)))
+            WRMEM_64(Add(out, Multiply(i, 8)), r)
             i = Add(i, 1)
         }
         ReturnValue(1)
@@ -5299,7 +5342,7 @@ Function.CCFan_Shutdown {
         CCFanState.active = 0
         i = 0
         WhileLoop LessThan(i, CCFanState.worker_count) {
-            tid = Dereference(Add(CCFanState.tids, Multiply(i, 8)))
+            tid = RDMEM_64(Add(CCFanState.tids, Multiply(i, 8)))
             IfCondition NotEqual(tid, 0) ThenBlock: {
                 Thread_Join(tid)
             }
@@ -5334,10 +5377,10 @@ Function.CCFan_SelfTest {
         s1 = "abcdefgh"
         s2 = "abcdefghijkl"
         s3 = "abcd"
-        StoreValue(Add(strs, 0), s0)
-        StoreValue(Add(strs, 8), s1)
-        StoreValue(Add(strs, 16), s2)
-        StoreValue(Add(strs, 24), s3)
+        WRMEM_64(Add(strs, 0), s0)
+        WRMEM_64(Add(strs, 8), s1)
+        WRMEM_64(Add(strs, 16), s2)
+        WRMEM_64(Add(strs, 24), s3)
 
         out = Allocate(Multiply(4, 8))
         ok = CCFan_RunBatch(strs, 4, out)
@@ -5346,7 +5389,7 @@ Function.CCFan_SelfTest {
         IfCondition EqualTo(ok, 1) ThenBlock: {
             i = 0
             WhileLoop LessThan(i, 4) {
-                sum = Add(sum, Dereference(Add(out, Multiply(i, 8))))
+                sum = Add(sum, RDMEM_64(Add(out, Multiply(i, 8))))
                 i = Add(i, 1)
             }
         }
@@ -5373,7 +5416,7 @@ Function.CC_MCP_WriteFrame {
         slen = StringLength(str)
         SystemCall(CCSys.SYS_WRITE, 1, str, slen, 0, 0)
         nl = Allocate(4)
-        SetByte(nl, 0, 10) SetByte(nl, 1, 0)
+        WRMEM_8(nl, 0, 10) WRMEM_8(nl, 1, 0)
         SystemCall(CCSys.SYS_WRITE, 1, nl, 1, 0, 0)
         Deallocate(nl, 4)
     }
@@ -5394,15 +5437,15 @@ Function.CC_MCP_ReadFrame {
                 IfCondition EqualTo(total, 0) ThenBlock: { ReturnValue(-1) }
                 BreakLoop
             }
-            ch = GetByte(buf, total)
+            ch = RDMEM_8(buf, total)
             IfCondition EqualTo(ch, 10) ThenBlock: { BreakLoop }
             total = Add(total, 1)
         }
         // Strip trailing \r if present
-        IfCondition And(GreaterThan(total, 0), EqualTo(GetByte(buf, Subtract(total, 1)), 13)) ThenBlock: {
+        IfCondition And(GreaterThan(total, 0), EqualTo(RDMEM_8(buf, Subtract(total, 1)), 13)) ThenBlock: {
             total = Subtract(total, 1)
         }
-        SetByte(buf, total, 0)
+        WRMEM_8(buf, total, 0)
         ReturnValue(total)
     }
 }
@@ -5421,14 +5464,14 @@ Function.CC_MCP_ExtractID {
             IfCondition EqualTo(MemCompare(Add(json_str, i), key, klen), 0) ThenBlock: {
                 j = Add(i, klen)
                 WhileLoop LessThan(j, jlen) {
-                    c = GetByte(json_str, j)
+                    c = RDMEM_8(json_str, j)
                     IfCondition Or(EqualTo(c, 32), EqualTo(c, 9)) ThenBlock: {
                         j = Add(j, 1)
                     } ElseBlock: { BreakLoop }
                 }
                 start = j
                 WhileLoop LessThan(j, jlen) {
-                    c = GetByte(json_str, j)
+                    c = RDMEM_8(json_str, j)
                     IfCondition Or(EqualTo(c, 44), EqualTo(c, 125)) ThenBlock: { BreakLoop }
                     j = Add(j, 1)
                 }
@@ -5436,7 +5479,7 @@ Function.CC_MCP_ExtractID {
                 IfCondition LessEqual(id_len, 0) ThenBlock: { ReturnValue(0) }
                 id_buf = Allocate(Add(id_len, 1))
                 MemoryCopy(id_buf, Add(json_str, start), id_len)
-                SetByte(id_buf, id_len, 0)
+                WRMEM_8(id_buf, id_len, 0)
                 ReturnValue(id_buf)
             }
             i = Add(i, 1)
@@ -5492,8 +5535,8 @@ Function.CC_MCP_HandleToolsList {
         i = 0
         WhileLoop LessThan(i, IPCDState.count) {
             base = Add(IPCDState.table, Multiply(i, IPCDConst.ENTRY_SIZE))
-            fd_val = Dereference(Add(base, IPCDOff.FD))
-            sch   = Dereference(Add(base, IPCDOff.SCHEMA))
+            fd_val = RDMEM_64(Add(base, IPCDOff.FD))
+            sch   = RDMEM_64(Add(base, IPCDOff.SCHEMA))
             IfCondition And(GreaterEqual(fd_val, 0), NotEqual(sch, 0)) ThenBlock: {
                 tname = JSON.GetString(sch, "name")
                 tdesc = JSON.GetString(sch, "description")
@@ -5529,7 +5572,7 @@ Function.CC_MCP_BootSchemas {
         n = SystemCall(CCSys.SYS_READ, fd, mbuf, 32767, 0, 0)
         SystemCall(CCSys.SYS_CLOSE, fd, 0, 0, 0, 0)
         IfCondition LessEqual(n, 0) ThenBlock: { Deallocate(mbuf, 32768) ReturnValue(0) }
-        SetByte(mbuf, n, 0)
+        WRMEM_8(mbuf, n, 0)
         parsed = ParseJSON(mbuf)
         IfCondition EqualTo(parsed, 0) ThenBlock: { ReturnValue(0) }
         obj = JSON.AsObject(parsed)
@@ -5551,9 +5594,9 @@ Function.CC_MCP_BootSchemas {
                     // Store in manifest lookup table
                     IfCondition LessThan(MCPToolTable.count, 32) ThenBlock: {
                         slot = Multiply(MCPToolTable.count, 24)
-                        StoreValue(Add(MCPToolTable.entries, slot),       tnam)
-                        StoreValue(Add(MCPToolTable.entries, Add(slot, 8)),  bin)
-                        StoreValue(Add(MCPToolTable.entries, Add(slot, 16)), tsoc)
+                        WRMEM_64(Add(MCPToolTable.entries, slot),       tnam)
+                        WRMEM_64(Add(MCPToolTable.entries, Add(slot, 8)),  bin)
+                        WRMEM_64(Add(MCPToolTable.entries, Add(slot, 16)), tsoc)
                         MCPToolTable.count = Add(MCPToolTable.count, 1)
                     }
                     // Launch worker, register schema, kill worker
@@ -5563,7 +5606,7 @@ Function.CC_MCP_BootSchemas {
                         // Kill this worker — we only needed its schema
                         SystemCall(CCSys.SYS_KILL, pid, CCSys.SIGTERM, 0, 0, 0)
                         _ws = Allocate(8)
-                        StoreValue(_ws, 0)
+                        WRMEM_64(_ws, 0)
                         SystemCall(CCSys.SYS_WAIT4, pid, _ws, 0, 0, 0)
                         Deallocate(_ws, 8)
                     }
@@ -5586,16 +5629,16 @@ Function.CC_MCP_FindTool {
         i = 0
         WhileLoop LessThan(i, MCPToolTable.count) {
             slot = Multiply(i, 24)
-            tnam = Dereference(Add(MCPToolTable.entries, slot))
+            tnam = RDMEM_64(Add(MCPToolTable.entries, slot))
             IfCondition EqualTo(StringCompare(tnam, name), 0) ThenBlock: {
-                bin  = Dereference(Add(MCPToolTable.entries, Add(slot, 8)))
-                tsoc = Dereference(Add(MCPToolTable.entries, Add(slot, 16)))
-                StoreValue(out_sock_ptr, tsoc)
+                bin  = RDMEM_64(Add(MCPToolTable.entries, Add(slot, 8)))
+                tsoc = RDMEM_64(Add(MCPToolTable.entries, Add(slot, 16)))
+                WRMEM_64(out_sock_ptr, tsoc)
                 ReturnValue(bin)
             }
             i = Add(i, 1)
         }
-        StoreValue(out_sock_ptr, 0)
+        WRMEM_64(out_sock_ptr, 0)
         ReturnValue(0)
     }
 }
@@ -5609,20 +5652,20 @@ Function.CC_MCP_DispatchOnDemand {
     Input: out_is_error_ptr: Address
     Output: Address
     Body: {
-        StoreValue(out_is_error_ptr, 0, "dword")
+        WRMEM_32(out_is_error_ptr, 0)
         sock_ptr = Allocate(8)
         bin = CC_MCP_FindTool(tname, sock_ptr)
-        tsoc = Dereference(sock_ptr)
+        tsoc = RDMEM_64(sock_ptr)
         Deallocate(sock_ptr, 8)
         IfCondition EqualTo(bin, 0) ThenBlock: {
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             ReturnValue(StringConcat("tool not found: ", tname))
         }
 
         // Launch worker
         pid = CC_LaunchTool(bin, tname, tsoc)
         IfCondition LessEqual(pid, 0) ThenBlock: {
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             ReturnValue(StringConcat("failed to launch: ", tname))
         }
 
@@ -5636,17 +5679,17 @@ Function.CC_MCP_DispatchOnDemand {
             Socket.Close(cfd)
             cfd = Socket.Create(1, 1)
             _ts = Allocate(16)
-            StoreValue(Add(_ts, 0), 0)
-            StoreValue(Add(_ts, 8), 100000000)
+            WRMEM_64(Add(_ts, 0), 0)
+            WRMEM_64(Add(_ts, 8), 100000000)
             SystemCall(CCSys.SYS_NANOSLEEP, _ts, 0, 0, 0, 0)
             Deallocate(_ts, 16)
             attempts = Add(attempts, 1)
         }
         IfCondition LessThan(cr, 0) ThenBlock: {
             SystemCall(CCSys.SYS_KILL, pid, CCSys.SIGKILL, 0, 0, 0)
-            _ws = Allocate(8) StoreValue(_ws, 0)
+            _ws = Allocate(8) WRMEM_64(_ws, 0)
             SystemCall(CCSys.SYS_WAIT4, pid, _ws, 0, 0, 0) Deallocate(_ws, 8)
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             ReturnValue(StringConcat("connect failed: ", tname))
         }
 
@@ -5664,9 +5707,9 @@ Function.CC_MCP_DispatchOnDemand {
         IfCondition LessThan(sr, 0) ThenBlock: {
             Socket.Close(cfd)
             SystemCall(CCSys.SYS_KILL, pid, CCSys.SIGKILL, 0, 0, 0)
-            _ws = Allocate(8) StoreValue(_ws, 0)
+            _ws = Allocate(8) WRMEM_64(_ws, 0)
             SystemCall(CCSys.SYS_WAIT4, pid, _ws, 0, 0, 0) Deallocate(_ws, 8)
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             ReturnValue(StringConcat("send failed: ", tname))
         }
 
@@ -5677,7 +5720,7 @@ Function.CC_MCP_DispatchOnDemand {
 
         // Kill the worker
         SystemCall(CCSys.SYS_KILL, pid, CCSys.SIGTERM, 0, 0, 0)
-        _ws = Allocate(8) StoreValue(_ws, 0)
+        _ws = Allocate(8) WRMEM_64(_ws, 0)
         // Non-blocking reap first
         wr = SystemCall(CCSys.SYS_WAIT4, pid, _ws, 1, 0, 0)
         IfCondition EqualTo(wr, 0) ThenBlock: {
@@ -5689,30 +5732,30 @@ Function.CC_MCP_DispatchOnDemand {
         _ci = 0
         WhileLoop LessThan(_ci, CCRunState.child_count) {
             _cslot = Multiply(_ci, 8)
-            _cpid = Dereference(Add(CCRunState.child_pids, _cslot))
+            _cpid = RDMEM_64(Add(CCRunState.child_pids, _cslot))
             IfCondition EqualTo(_cpid, pid) ThenBlock: {
-                StoreValue(Add(CCRunState.child_pids, _cslot), 0)
+                WRMEM_64(Add(CCRunState.child_pids, _cslot), 0)
             }
             _ci = Add(_ci, 1)
         }
 
         // Parse response
         IfCondition EqualTo(resp_str, 0) ThenBlock: {
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             ReturnValue(StringConcat("tool timed out or crashed: ", tname))
         }
         IfCondition EqualTo(resp_str, -1) ThenBlock: {
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             ReturnValue(StringConcat("tool response too large: ", tname))
         }
         rparsed = ParseJSON(resp_str)
         IfCondition EqualTo(rparsed, 0) ThenBlock: {
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             ReturnValue("invalid JSON response from tool")
         }
         robj = JSON.AsObject(rparsed)
         IfCondition EqualTo(robj, 0) ThenBlock: {
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             ReturnValue("tool response was not an object")
         }
         ok = JSON.GetBool(robj, "ok")
@@ -5721,7 +5764,7 @@ Function.CC_MCP_DispatchOnDemand {
             IfCondition EqualTo(content, 0) ThenBlock: { ReturnValue(resp_str) }
             ReturnValue(content)
         }
-        StoreValue(out_is_error_ptr, 1, "dword")
+        WRMEM_32(out_is_error_ptr, 1)
         err = JSON.GetString(robj, "error")
         IfCondition EqualTo(err, 0) ThenBlock: { ReturnValue("tool returned error (no detail)") }
         ReturnValue(err)
@@ -5743,9 +5786,9 @@ Function.CC_MCP_HandleToolsCall {
             ReturnValue(0)
         }
         is_err_buf = Allocate(8)
-        StoreValue(is_err_buf, 0, "dword")
+        WRMEM_32(is_err_buf, 0)
         content = CC_MCP_DispatchOnDemand(tname, targs, id_raw, is_err_buf)
-        is_err = Dereference(is_err_buf)
+        is_err = RDMEM_64(is_err_buf)
         Deallocate(is_err_buf, 8)
         IfCondition EqualTo(content, 0) ThenBlock: { content = "" }
         item = JSON.NewObject()
@@ -5887,7 +5930,7 @@ Function.CC_Serve_Find {
             match = 1
             j = 0
             WhileLoop LessThan(j, n_len) {
-                IfCondition NotEqual(GetByte(hay, Add(i, j)), GetByte(needle, j)) ThenBlock: {
+                IfCondition NotEqual(RDMEM_8(hay, Add(i, j)), RDMEM_8(needle, j)) ThenBlock: {
                     match = 0
                     BreakLoop
                 }
@@ -5910,12 +5953,12 @@ Function.CC_Serve_GetContentLength {
         }
         IfCondition LessThan(p, 0) ThenBlock: { ReturnValue(0) }
         p = Add(p, 15)
-        WhileLoop EqualTo(GetByte(headers, p), 32) {
+        WhileLoop EqualTo(RDMEM_8(headers, p), 32) {
             p = Add(p, 1)
         }
         val = 0
         WhileLoop 1 {
-            c = GetByte(headers, p)
+            c = RDMEM_8(headers, p)
             IfCondition Or(LessThan(c, 48), GreaterThan(c, 57)) ThenBlock: { BreakLoop }
             val = Add(Multiply(val, 10), Subtract(c, 48))
             p = Add(p, 1)
@@ -5937,7 +5980,7 @@ Function.CC_Serve_ReadRequest {
             n = SystemCall(CCSys.SYS_READ, fd, Add(buf, total), Subtract(Subtract(buf_size, 1), total), 0, 0)
             IfCondition LessEqual(n, 0) ThenBlock: { BreakLoop }
             total = Add(total, n)
-            SetByte(buf, total, 0)
+            WRMEM_8(buf, total, 0)
             header_end = CC_Serve_Find(buf, "\r\n\r\n")
             IfCondition GreaterEqual(header_end, 0) ThenBlock: {
                 content_len = CC_Serve_GetContentLength(buf)
@@ -5947,7 +5990,7 @@ Function.CC_Serve_ReadRequest {
                 }
             }
         }
-        SetByte(buf, total, 0)
+        WRMEM_8(buf, total, 0)
         ReturnValue(total)
     }
 }
@@ -5957,6 +6000,7 @@ Function.CC_Serve_RunAgent {
     Input: prompt: Address
     Input: out_buf: Address
     Input: out_max: Integer
+    Input: rid: Address
     Output: Integer
     Body: {
         IfCondition EqualTo(spec, 0) ThenBlock: { spec = "deepseek" }
@@ -5974,7 +6018,9 @@ Function.CC_Serve_RunAgent {
 
         envp = CC_BuildInheritedEnvp()
 
-        cmd = "./HalCode9000.x --agent "
+        // rid passed CC_SessionIdSafe, so it cannot break out of the command.
+        cmd = StringConcat("HALCODE_REQUEST_ID=", rid)
+        cmd = StringConcat(cmd, " ./HalCode9000.x --agent ")
         cmd = StringConcat(cmd, spec)
         cmd = StringConcat(cmd, " < ")
         cmd = StringConcat(cmd, in_path)
@@ -5986,10 +6032,10 @@ Function.CC_Serve_RunAgent {
         pid = SystemCall(CCSys.SYS_FORK, 0, 0, 0, 0, 0)
         IfCondition EqualTo(pid, 0) ThenBlock: {
             argv = Allocate(32)
-            StoreValue(Add(argv, 0), "/bin/sh")
-            StoreValue(Add(argv, 8), "-c")
-            StoreValue(Add(argv, 16), cmd)
-            StoreValue(Add(argv, 24), 0)
+            WRMEM_64(Add(argv, 0), "/bin/sh")
+            WRMEM_64(Add(argv, 8), "-c")
+            WRMEM_64(Add(argv, 16), cmd)
+            WRMEM_64(Add(argv, 24), 0)
             SystemCall(CCSys.SYS_EXECVE, "/bin/sh", argv, envp)
             SystemCall(CCSys.SYS_EXIT, 1, 0, 0, 0, 0)
         }
@@ -5999,16 +6045,18 @@ Function.CC_Serve_RunAgent {
         // and the reply stays stuck after it has already been written.
         wstat = Allocate(8)
         WhileLoop 1 {
-            StoreValue(wstat, 0)
+            WRMEM_64(wstat, 0)
             wr = SystemCall(CCSys.SYS_WAIT4, pid, wstat, 1, 0, 0)
             IfCondition NotEqual(wr, 0) ThenBlock: { BreakLoop }
             IPCDispatch.PollProxy()
             ts = Allocate(16)
-            StoreValue(Add(ts, 0), 0)
-            StoreValue(Add(ts, 8), 15000000)
+            WRMEM_64(Add(ts, 0), 0)
+            WRMEM_64(Add(ts, 8), 15000000)
             SystemCall(35, ts, 0, 0, 0, 0)
             Deallocate(ts, 16)
         }
+        CCRunState.serve_exit = RDMEM_32(wstat)
+        IfCondition LessThan(wr, 0) ThenBlock: { CCRunState.serve_exit = -1 }
         Deallocate(wstat, 8)
 
         n = 0
@@ -6018,7 +6066,7 @@ Function.CC_Serve_RunAgent {
             SystemCall(CCSys.SYS_CLOSE, ofd, 0, 0, 0, 0)
         }
         IfCondition LessThan(n, 0) ThenBlock: { n = 0 }
-        SetByte(out_buf, n, 0)
+        WRMEM_8(out_buf, n, 0)
         ReturnValue(n)
     }
 }
@@ -6051,7 +6099,7 @@ Function.CC_Serve_ReadKeysEnvToken {
             Deallocate(buf, 16384)
             ReturnValue(0)
         }
-        SetByte(buf, n, 0)
+        WRMEM_8(buf, n, 0)
         name = "HALBOT_SERVE_TOKEN="
         CC_WriteStdout("[dbg] name_literal=[")
         CC_WriteStdout(name)
@@ -6074,10 +6122,10 @@ Function.CC_Serve_ReadKeysEnvToken {
             ctxbuf = Allocate(Add(ctxlen, 1))
             zz = 0
             WhileLoop LessThan(zz, ctxlen) {
-                SetByte(ctxbuf, zz, GetByte(buf, Add(ctx_start, zz)))
+                WRMEM_8(ctxbuf, zz, RDMEM_8(buf, Add(ctx_start, zz)))
                 zz = Add(zz, 1)
             }
-            SetByte(ctxbuf, ctxlen, 0)
+            WRMEM_8(ctxbuf, ctxlen, 0)
             CC_WriteStdout("[dbg] buf@p..p+40=[")
             CC_WriteStdout(ctxbuf)
             CC_WriteStdout("]\n")
@@ -6090,7 +6138,7 @@ Function.CC_Serve_ReadKeysEnvToken {
         val_start = Add(p, StringLength(name))
         val_end = val_start
         WhileLoop LessThan(val_end, n) {
-            c = GetByte(buf, val_end)
+            c = RDMEM_8(buf, val_end)
             IfCondition EqualTo(c, 0) ThenBlock: { BreakLoop }
             IfCondition EqualTo(c, 10) ThenBlock: { BreakLoop }
             IfCondition EqualTo(c, 13) ThenBlock: { BreakLoop }
@@ -6104,10 +6152,10 @@ Function.CC_Serve_ReadKeysEnvToken {
         out = Allocate(Add(len, 1))
         k = 0
         WhileLoop LessThan(k, len) {
-            SetByte(out, k, GetByte(buf, Add(val_start, k)))
+            WRMEM_8(out, k, RDMEM_8(buf, Add(val_start, k)))
             k = Add(k, 1)
         }
-        SetByte(out, len, 0)
+        WRMEM_8(out, len, 0)
         Deallocate(buf, 16384)
         ReturnValue(out)
     }
@@ -6212,7 +6260,7 @@ Function.CC_Serve_CheckAuth {
         }
 
         val_pos = Add(hdr, 14)
-        WhileLoop EqualTo(GetByte(buf, val_pos), 32) {
+        WhileLoop EqualTo(RDMEM_8(buf, val_pos), 32) {
             val_pos = Add(val_pos, 1)
         }
 
@@ -6225,7 +6273,7 @@ Function.CC_Serve_CheckAuth {
         tok_start = Add(val_pos, 7)
         tok_end = tok_start
         WhileLoop 1 {
-            c = GetByte(buf, tok_end)
+            c = RDMEM_8(buf, tok_end)
             IfCondition EqualTo(c, 0) ThenBlock: { BreakLoop }
             IfCondition EqualTo(c, 13) ThenBlock: { BreakLoop }
             IfCondition EqualTo(c, 10) ThenBlock: { BreakLoop }
@@ -6258,9 +6306,9 @@ Function.CC_Serve_EnsureSession {
         JSON.SetString(args, "op", "pickup")
         JSON.SetString(args, "key", m_key)
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         resp = IPCDispatch.Dispatch("Pgmem", args, 0, perr)
-        err = Dereference(perr, "dword")
+        err = RDMEM_32(perr)
         Deallocate(perr, 8)
         IfCondition And(EqualTo(err, 0), NotEqual(resp, 0)) ThenBlock: {
             IfCondition GreaterThan(StringLength(resp), 0) ThenBlock: { ReturnValue(1) }
@@ -6282,6 +6330,7 @@ Function.CC_Serve_RunChatTurn {
         msg = ""
         prov = 0
         model = 0
+        rid = 0
         IfCondition NotEqual(body_ptr, 0) ThenBlock: {
             parsed = ParseJSON(body_ptr)
             IfCondition NotEqual(parsed, 0) ThenBlock: {
@@ -6291,8 +6340,12 @@ Function.CC_Serve_RunChatTurn {
                     IfCondition NotEqual(m, 0) ThenBlock: { msg = m }
                     prov = JSON.GetString(obj, "provider")
                     model = JSON.GetString(obj, "model")
+                    rid = JSON.GetString(obj, "request_id")
                 }
             }
+        }
+        IfCondition EqualTo(CC_SessionIdSafe(rid), 0) ThenBlock: {
+            rid = StringConcat("guest-", NumberToString(SystemCall(CCSys.SYS_TIME, 0, 0, 0, 0, 0)))
         }
 
         IfCondition EqualTo(StringLength(msg), 0) ThenBlock: {
@@ -6328,19 +6381,50 @@ Function.CC_Serve_RunChatTurn {
         sobj = JSON.NewObject()
         JSON.SetString(sobj, "session_id", sid)
         JSON.SetString(sobj, "model", spec)
+        JSON.SetString(sobj, "request_id", rid)
         CC_Serve_SendEvent(fd, "session", JSON.SerializeObject(sobj))
 
         out_buf = Allocate(1048576)
-        n = CC_Serve_RunAgent(spec, msg, out_buf, 1048576)
+        t0 = SystemCall(CCSys.SYS_TIME, 0, 0, 0, 0, 0)
+        CC_WriteStdout(StringConcat(StringConcat("[serve] start rid=", rid), "\n"))
+        n = CC_Serve_RunAgent(spec, msg, out_buf, 1048576, rid)
 
-        IfCondition GreaterThan(n, 0) ThenBlock: {
+        // The agent always ends its reply with a newline, so n<=1 is empty.
+        failed = 0
+        IfCondition NotEqual(CCRunState.serve_exit, 0) ThenBlock: { failed = 1 }
+        IfCondition LessEqual(n, 1) ThenBlock: { failed = 1 }
+
+        ln = StringConcat("[serve] end rid=", rid)
+        ln = StringConcat(ln, " wait_status=")
+        ln = StringConcat(ln, NumberToString(CCRunState.serve_exit))
+        ln = StringConcat(ln, " bytes=")
+        ln = StringConcat(ln, NumberToString(n))
+        ln = StringConcat(ln, " secs=")
+        ln = StringConcat(ln, NumberToString(Subtract(SystemCall(CCSys.SYS_TIME, 0, 0, 0, 0, 0), t0)))
+        CC_WriteStdout(StringConcat(ln, "\n"))
+
+        IfCondition EqualTo(failed, 1) ThenBlock: {
+            eobj = JSON.NewObject()
+            IfCondition GreaterThan(n, 1) ThenBlock: {
+                JSON.SetString(eobj, "error", out_buf)
+            } ElseBlock: {
+                JSON.SetString(eobj, "error", "the agent exited without a reply")
+            }
+            JSON.SetString(eobj, "request_id", rid)
+            CC_Serve_SendEvent(fd, "error", JSON.SerializeObject(eobj))
+        } ElseBlock: {
             tobj = JSON.NewObject()
             JSON.SetString(tobj, "text", out_buf)
             CC_Serve_SendEvent(fd, "text_delta", JSON.SerializeObject(tobj))
         }
 
         dobj = JSON.NewObject()
-        JSON.SetString(dobj, "stop_reason", "end_turn")
+        JSON.SetString(dobj, "request_id", rid)
+        IfCondition EqualTo(failed, 1) ThenBlock: {
+            JSON.SetString(dobj, "stop_reason", "error")
+        } ElseBlock: {
+            JSON.SetString(dobj, "stop_reason", "end_turn")
+        }
         CC_Serve_SendEvent(fd, "turn_done", JSON.SerializeObject(dobj))
     }
 }
@@ -6372,9 +6456,9 @@ Function.CC_Serve_HandleSessionsList {
         JSON.SetString(args, "kind", "session_meta")
         JSON.SetString(args, "scope", "persistent")
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         resp = IPCDispatch.Dispatch("Pgmem", args, 0, perr)
-        err = Dereference(perr, "dword")
+        err = RDMEM_32(perr)
         Deallocate(perr, 8)
 
         out = JSON.NewObject()
@@ -6429,9 +6513,9 @@ Function.CC_Serve_HandleSessionGet {
         JSON.SetString(m_args, "op", "pickup")
         JSON.SetString(m_args, "key", m_key)
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         m_resp = IPCDispatch.Dispatch("Pgmem", m_args, 0, perr)
-        err = Dereference(perr, "dword")
+        err = RDMEM_32(perr)
         Deallocate(perr, 8)
         IfCondition Or(EqualTo(err, 1), EqualTo(m_resp, 0)) ThenBlock: {
             CC_Serve_SendResponse(fd, "404 Not Found", "application/json", "{\"ok\":false,\"error\":\"session not found\"}")
@@ -6454,9 +6538,9 @@ Function.CC_Serve_HandleSessionGet {
         JSON.SetString(h_args, "op", "pickup")
         JSON.SetString(h_args, "key", h_key)
         perr2 = Allocate(8)
-        StoreValue(perr2, 0, "dword")
+        WRMEM_32(perr2, 0)
         h_resp = IPCDispatch.Dispatch("Pgmem", h_args, 0, perr2)
-        err2 = Dereference(perr2, "dword")
+        err2 = RDMEM_32(perr2)
         Deallocate(perr2, 8)
         hist_arr = 0
         IfCondition And(EqualTo(err2, 0), NotEqual(h_resp, 0)) ThenBlock: {
@@ -6468,9 +6552,9 @@ Function.CC_Serve_HandleSessionGet {
         JSON.SetString(t_args, "op", "task_list")
         JSON.SetString(t_args, "session_id", sid)
         perr3 = Allocate(8)
-        StoreValue(perr3, 0, "dword")
+        WRMEM_32(perr3, 0)
         t_resp = IPCDispatch.Dispatch("Pgmem", t_args, 0, perr3)
-        err3 = Dereference(perr3, "dword")
+        err3 = RDMEM_32(perr3)
         Deallocate(perr3, 8)
         tasks_arr = 0
         IfCondition And(EqualTo(err3, 0), NotEqual(t_resp, 0)) ThenBlock: {
@@ -6505,7 +6589,7 @@ Function.CC_Serve_HandleSessionDelete {
         JSON.SetString(m_args, "scope", "persistent")
         JSON.SetString(m_args, "content", JSON.SerializeObject(del_meta))
         perr = Allocate(8)
-        StoreValue(perr, 0, "dword")
+        WRMEM_32(perr, 0)
         IPCDispatch.Dispatch("Pgmem", m_args, 0, perr)
         Deallocate(perr, 8)
 
@@ -6518,7 +6602,7 @@ Function.CC_Serve_HandleSessionDelete {
         JSON.SetString(h_args, "scope", "persistent")
         JSON.SetString(h_args, "content", "[]")
         perr2 = Allocate(8)
-        StoreValue(perr2, 0, "dword")
+        WRMEM_32(perr2, 0)
         IPCDispatch.Dispatch("Pgmem", h_args, 0, perr2)
         Deallocate(perr2, 8)
 
@@ -6550,7 +6634,7 @@ Function.CC_Serve_ParseSessionPath {
         end = start
         WhileLoop 1 {
             IfCondition GreaterThan(Subtract(end, start), 80) ThenBlock: { ReturnValue(0) }
-            c = GetByte(path, end)
+            c = RDMEM_8(path, end)
             IfCondition EqualTo(c, 0) ThenBlock: { BreakLoop }
             IfCondition EqualTo(c, 47) ThenBlock: { BreakLoop }
             end = Add(end, 1)
@@ -6560,10 +6644,10 @@ Function.CC_Serve_ParseSessionPath {
         IfCondition GreaterThan(id_len, 80) ThenBlock: { ReturnValue(0) }
         k = 0
         WhileLoop LessThan(k, id_len) {
-            SetByte(out, k, GetByte(path, Add(start, k)))
+            WRMEM_8(out, k, RDMEM_8(path, Add(start, k)))
             k = Add(k, 1)
         }
-        SetByte(out, id_len, 0)
+        WRMEM_8(out, id_len, 0)
         path_ok = CC_SessionIdSafe(out)
         IfCondition EqualTo(path_ok, 0) ThenBlock: { ReturnValue(0) }
         ReturnValue(1)
@@ -6643,7 +6727,7 @@ Function.CC_Serve_HandleClient {
 
         IfCondition EqualTo(CC_Serve_Find(path, "/v1/sessions/"), 0) ThenBlock: {
             sid = Allocate(256)
-            SetByte(sid, 0, 0)
+            WRMEM_8(sid, 0, 0)
             IfCondition EqualTo(CC_Serve_ParseSessionPath(path, sid), 1) ThenBlock: {
                 IfCondition EqualTo(CC_Serve_IsMessagesPath(path), 1) ThenBlock: {
                     IfCondition EqualTo(is_post, 0) ThenBlock: {
@@ -6704,7 +6788,7 @@ Function.CC_RunServeMode {
         }
 
         opt = Allocate(4)
-        StoreValue(opt, 1, "dword")
+        WRMEM_32(opt, 1)
         SystemCall(54, server_fd, 1, 2, opt, 4)
         Deallocate(opt, 4)
 
@@ -6752,10 +6836,10 @@ SubRoutine.Main {
     // Without SIGINT/SIGTERM ignored, the process dies before CC_KillAllChildren
     // can reap children, leaving zombie tool services.
     sigact = Allocate(32)
-    StoreValue(Add(sigact, 0), 1)    // sa_handler = SIG_IGN (1)
-    StoreValue(Add(sigact, 8), 0)    // sa_flags = 0
-    StoreValue(Add(sigact, 16), 0)   // sa_restorer = 0
-    StoreValue(Add(sigact, 24), 0)   // sa_mask = 0
+    WRMEM_64(Add(sigact, 0), 1)    // sa_handler = SIG_IGN (1)
+    WRMEM_64(Add(sigact, 8), 0)    // sa_flags = 0
+    WRMEM_64(Add(sigact, 16), 0)   // sa_restorer = 0
+    WRMEM_64(Add(sigact, 24), 0)   // sa_mask = 0
     SystemCall(13, 13, sigact, 0, 8, 0)  // rt_sigaction(SIGPIPE=13, &act, NULL, 8)
     SystemCall(13, 2, sigact, 0, 8, 0)   // rt_sigaction(SIGINT=2,  &act, NULL, 8)
     SystemCall(13, 15, sigact, 0, 8, 0)  // rt_sigaction(SIGTERM=15, &act, NULL, 8)
@@ -6769,10 +6853,10 @@ SubRoutine.Main {
         // Restore default SIGINT/SIGTERM so Claude Code can kill us cleanly.
         // MCP mode has no persistent children to protect.
         mcp_sigact = Allocate(32)
-        StoreValue(Add(mcp_sigact, 0), 0)    // sa_handler = SIG_DFL (0)
-        StoreValue(Add(mcp_sigact, 8), 0)
-        StoreValue(Add(mcp_sigact, 16), 0)
-        StoreValue(Add(mcp_sigact, 24), 0)
+        WRMEM_64(Add(mcp_sigact, 0), 0)    // sa_handler = SIG_DFL (0)
+        WRMEM_64(Add(mcp_sigact, 8), 0)
+        WRMEM_64(Add(mcp_sigact, 16), 0)
+        WRMEM_64(Add(mcp_sigact, 24), 0)
         SystemCall(13, 2, mcp_sigact, 0, 8, 0)   // rt_sigaction(SIGINT=2)
         SystemCall(13, 15, mcp_sigact, 0, 8, 0)  // rt_sigaction(SIGTERM=15)
         Deallocate(mcp_sigact, 32)
@@ -6812,10 +6896,10 @@ SubRoutine.Main {
     serve_flag = CC_HasArg("--serve")
     IfCondition EqualTo(serve_flag, 1) ThenBlock: {
         serve_sig = Allocate(32)
-        StoreValue(Add(serve_sig, 0), 0)
-        StoreValue(Add(serve_sig, 8), 0)
-        StoreValue(Add(serve_sig, 16), 0)
-        StoreValue(Add(serve_sig, 24), 0)
+        WRMEM_64(Add(serve_sig, 0), 0)
+        WRMEM_64(Add(serve_sig, 8), 0)
+        WRMEM_64(Add(serve_sig, 16), 0)
+        WRMEM_64(Add(serve_sig, 24), 0)
         SystemCall(13, 2, serve_sig, 0, 8, 0)
         SystemCall(13, 15, serve_sig, 0, 8, 0)
         Deallocate(serve_sig, 32)
@@ -6828,10 +6912,10 @@ SubRoutine.Main {
     host_flag = CC_HasArg("--host")
     IfCondition EqualTo(host_flag, 1) ThenBlock: {
         host_sigact = Allocate(32)
-        StoreValue(Add(host_sigact, 0), 0)
-        StoreValue(Add(host_sigact, 8), 0)
-        StoreValue(Add(host_sigact, 16), 0)
-        StoreValue(Add(host_sigact, 24), 0)
+        WRMEM_64(Add(host_sigact, 0), 0)
+        WRMEM_64(Add(host_sigact, 8), 0)
+        WRMEM_64(Add(host_sigact, 16), 0)
+        WRMEM_64(Add(host_sigact, 24), 0)
         SystemCall(13, 2, host_sigact, 0, 8, 0)
         SystemCall(13, 15, host_sigact, 0, 8, 0)
         Deallocate(host_sigact, 32)
@@ -6844,10 +6928,10 @@ SubRoutine.Main {
     agent_spec = CC_ReadArgValue("--agent")
     IfCondition NotEqual(agent_spec, 0) ThenBlock: {
         ag_sig = Allocate(32)
-        StoreValue(Add(ag_sig, 0), 0)
-        StoreValue(Add(ag_sig, 8), 0)
-        StoreValue(Add(ag_sig, 16), 0)
-        StoreValue(Add(ag_sig, 24), 0)
+        WRMEM_64(Add(ag_sig, 0), 0)
+        WRMEM_64(Add(ag_sig, 8), 0)
+        WRMEM_64(Add(ag_sig, 16), 0)
+        WRMEM_64(Add(ag_sig, 24), 0)
         SystemCall(13, 2, ag_sig, 0, 8, 0)
         SystemCall(13, 15, ag_sig, 0, 8, 0)
         Deallocate(ag_sig, 32)
@@ -6884,7 +6968,7 @@ SubRoutine.Main {
         CC_GuiApplySession()
         CC_AgentLog("[init] CC_RunAgentMode")
         CC_RunAgentMode(prompt_buf)
-        SystemCall(CCSys.SYS_EXIT, 0, 0, 0, 0, 0)
+        SystemCall(CCSys.SYS_EXIT, CCRunState.agent_failed, 0, 0, 0, 0)
     }
 
     // Startup animation — HALCODE assembles from both sides, eye orbits O.
@@ -6944,7 +7028,7 @@ SubRoutine.Main {
 
             // Enable Terminal Bracketed Paste (\e[?2004h)
             bp_on = Allocate(16)
-            SetByte(bp_on,0,27) SetByte(bp_on,1,91) SetByte(bp_on,2,63) SetByte(bp_on,3,50) SetByte(bp_on,4,48) SetByte(bp_on,5,48) SetByte(bp_on,6,52) SetByte(bp_on,7,104) SetByte(bp_on,8,0)
+            WRMEM_8(bp_on,0,27) WRMEM_8(bp_on,1,91) WRMEM_8(bp_on,2,63) WRMEM_8(bp_on,3,50) WRMEM_8(bp_on,4,48) WRMEM_8(bp_on,5,48) WRMEM_8(bp_on,6,52) WRMEM_8(bp_on,7,104) WRMEM_8(bp_on,8,0)
             CC_WriteStdout(bp_on)
             Deallocate(bp_on, 16)
 

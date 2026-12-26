@@ -2,21 +2,24 @@
 """Local HalBot window. Serves the page on 127.0.0.1 and proxies the bot API.
 
 The browser stays on this origin. /healthz and /v1/* are forwarded to the
-guest, which QEMU publishes at 127.0.0.1:8080. This process adds the guest
+guest, which QEMU publishes at 127.0.0.1:8081. This process adds the guest
 serve token itself. Provider keys posted to /local/keys are written on the
 guest and are not stored in the browser or in this process's log.
 """
 import base64
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-UPSTREAM = os.environ.get("HALBOT_UPSTREAM", "http://127.0.0.1:8080").rstrip("/")
+UPSTREAM = os.environ.get("HALBOT_UPSTREAM", "http://127.0.0.1:8081").rstrip("/")
 BIND = "127.0.0.1"
 PORT = int(os.environ.get("HALBOT_PAGE_PORT", "8090"))
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -24,7 +27,7 @@ VM_DIR = os.environ.get("HALBOT_VM_DIR", os.path.abspath(os.path.join(ROOT, ".."
 SSH = [
     "ssh",
     "-i", os.environ.get("HALBOT_SSH_KEY", os.path.join(VM_DIR, "keys", "id_ed25519")),
-    "-p", os.environ.get("HALBOT_SSH_PORT", "2222"),
+    "-p", os.environ.get("HALBOT_SSH_PORT", "2223"),
     "-o", "UserKnownHostsFile=" + os.environ.get(
         "HALBOT_KNOWN_HOSTS", os.path.join(VM_DIR, "keys", "known_hosts")
     ),
@@ -189,6 +192,22 @@ def save_keys(payload):
     return written
 
 
+def with_request_id(body):
+    """Return (id, body), keeping a usable request_id and adding one if missing."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return "-", body
+    if not isinstance(data, dict):
+        return "-", body
+    rid = data.get("request_id")
+    if not isinstance(rid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", rid):
+        rid = "web-" + uuid.uuid4().hex[:12]
+        data["request_id"] = rid
+        body = json.dumps(data).encode("utf-8")
+    return rid, body
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -214,7 +233,7 @@ class Handler(BaseHTTPRequestHandler):
             self._key_save()
             return
         if path == "/v1/chat" or (path.startswith("/v1/sessions/") and path.endswith("/messages")):
-            self._proxy(timeout=None)
+            self._proxy(timeout=600)
             return
         self.send_error(404)
 
@@ -275,6 +294,10 @@ class Handler(BaseHTTPRequestHandler):
     def _proxy(self, timeout):
         length = int(self.headers.get("Content-Length", "0") or 0)
         body = self.rfile.read(length) if length else None
+        rid = "-"
+        if self.command == "POST" and body:
+            rid, body = with_request_id(body)
+        started = time.monotonic()
         headers = {}
         if self.headers.get("Content-Type"):
             headers["Content-Type"] = self.headers["Content-Type"]
@@ -286,18 +309,26 @@ class Handler(BaseHTTPRequestHandler):
             UPSTREAM + self.path, data=body, headers=headers, method=self.command
         )
         try:
-            resp = urllib.request.urlopen(req, timeout=timeout)
-        except urllib.error.HTTPError as exc:
-            resp = exc
-        except Exception:
-            msg = b'{"ok":false,"error":"halbot unreachable"}'
-            self.send_response(502)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(msg)))
-            self.end_headers()
-            self.wfile.write(msg)
+            try:
+                resp = urllib.request.urlopen(req, timeout=timeout)
+            except urllib.error.HTTPError as exc:
+                resp = exc
+            payload = resp.read()
+        except Exception as exc:
+            reason = getattr(exc, "reason", exc)
+            timed_out = isinstance(reason, TimeoutError)
+            took = time.monotonic() - started
+            if timed_out:
+                error = "no reply from the guest within %ds" % timeout
+            else:
+                error = "guest connection failed: %s" % (reason or type(exc).__name__)
+            self.log_message("rid=%s failed after %.1fs: %s", rid, took, error)
+            self._json(504 if timed_out else 502,
+                       {"ok": False, "error": error, "request_id": rid})
             return
-        payload = resp.read()
+        if rid != "-":
+            self.log_message("rid=%s status=%s bytes=%d %.1fs", rid, resp.status,
+                             len(payload), time.monotonic() - started)
         self.send_response(resp.status)
         ctype = resp.headers.get("Content-Type", "application/json")
         self.send_header("Content-Type", ctype)

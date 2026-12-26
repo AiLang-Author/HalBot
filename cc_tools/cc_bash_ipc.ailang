@@ -66,6 +66,28 @@ FixedPool.CCBashState {
     "running":       Initialize=1, CanChange=True
 }
 
+// Free a response built with JSON.Set*: the tags and the hash, not the
+// values. Set* stores the caller's pointers, so the values are borrowed.
+Function.Ipc_FreeShallow {
+    Input: obj: Address
+    Body: {
+        IfCondition EqualTo(obj, 0) ThenBlock: { ReturnValue(0) }
+        keys = SHash.Keys(obj)
+        count = Array.Size(keys)
+        i = 0
+        WhileLoop LessThan(i, count) {
+            key = Array.Get(keys, i)
+            tagged = SHash.Lookup(obj, key)
+            IfCondition NotEqual(tagged, Arrays.NULL) ThenBlock: {
+                IfCondition NotEqual(tagged, 0) ThenBlock: { Deallocate(tagged, 16) }
+            }
+            i = Add(i, 1)
+        }
+        SHash.DestroyKeys(keys)
+        SHash.Destroy(obj)
+    }
+}
+
 Function.CCBash_BuildSchema {
     Output: Address
     Body: {
@@ -85,7 +107,7 @@ Function.CCBash_GetEnvp {
     Input:  env_data_out: Address
     Output: Address
     Body: {
-        StoreValue(env_data_out, 0)
+        WRMEM_64(env_data_out, 0)
         fd = SystemCall(CCBashSys.SYS_OPEN, "/proc/self/environ", CCBashSys.O_RDONLY, 0, 0, 0)
         IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
 
@@ -108,7 +130,7 @@ Function.CCBash_GetEnvp {
             start      = pos
             end_found  = 0
             WhileLoop LessThan(pos, n) {
-                IfCondition EqualTo(GetByte(env_data, pos), 0) ThenBlock: {
+                IfCondition EqualTo(RDMEM_8(env_data, pos), 0) ThenBlock: {
                     end_found = 1
                     pos = Add(pos, 1)
                     BreakLoop
@@ -116,13 +138,13 @@ Function.CCBash_GetEnvp {
                 pos = Add(pos, 1)
             }
             IfCondition EqualTo(end_found, 1) ThenBlock: {
-                StoreValue(Add(envp, Multiply(idx, 8)), Add(env_data, start))
+                WRMEM_64(Add(envp, Multiply(idx, 8)), Add(env_data, start))
                 idx = Add(idx, 1)
             }
         }
-        StoreValue(Add(envp, Multiply(idx, 8)), 0)
+        WRMEM_64(Add(envp, Multiply(idx, 8)), 0)
 
-        StoreValue(env_data_out, env_data)
+        WRMEM_64(env_data_out, env_data)
         ReturnValue(envp)
     }
 }
@@ -136,7 +158,7 @@ Function.CCBash_Run {
     Input: out_truncated_ptr: Address
     Output: Address
     Body: {
-        StoreValue(out_truncated_ptr, 0, "dword")
+        WRMEM_32(out_truncated_ptr, 0)
         IfCondition EqualTo(cmd, 0) ThenBlock: { ReturnValue(0) }
 
         // Clamp timeout: 0 → default, cap at 55s so IPCDispatch's 60s fence always wins.
@@ -151,16 +173,16 @@ Function.CCBash_Run {
 
         // Build argv: ["/bin/sh", "-c", cmd, NULL]
         argv = Allocate(32)
-        StoreValue(Add(argv, 0),  "/bin/sh")
-        StoreValue(Add(argv, 8),  "-c")
-        StoreValue(Add(argv, 16), cmd)
-        StoreValue(Add(argv, 24), 0)
+        WRMEM_64(Add(argv, 0),  "/bin/sh")
+        WRMEM_64(Add(argv, 8),  "-c")
+        WRMEM_64(Add(argv, 16), cmd)
+        WRMEM_64(Add(argv, 24), 0)
 
         // Capture current environment for the child.
         env_data_holder = Allocate(8)
-        StoreValue(env_data_holder, 0)
+        WRMEM_64(env_data_holder, 0)
         envp     = CCBash_GetEnvp(env_data_holder)
-        env_data = Dereference(env_data_holder)
+        env_data = RDMEM_64(env_data_holder)
         Deallocate(env_data_holder, 8)
 
         pf = Allocate(8)
@@ -172,8 +194,8 @@ Function.CCBash_Run {
             IfCondition NotEqual(env_data, 0) ThenBlock: { Deallocate(env_data, 65536) }
             ReturnValue(0)
         }
-        pipe_r = Dereference(pf, "dword")
-        pipe_w = Dereference(Add(pf, 4), "dword")
+        pipe_r = RDMEM_32(pf)
+        pipe_w = RDMEM_32(Add(pf, 4))
         Deallocate(pf, 8)
 
         // stderr goes to its own file so a warning is not mixed into stdout.
@@ -182,7 +204,7 @@ Function.CCBash_Run {
 
         // Heap slot so a later syscall cannot clobber the child pid.
         pid_box = Allocate(8)
-        StoreValue(pid_box, 0)
+        WRMEM_64(pid_box, 0)
         pid = SystemCall(CCBashSys.SYS_FORK, 0, 0, 0, 0, 0)
         IfCondition LessThan(pid, 0) ThenBlock: {
             Deallocate(pid_box, 8)
@@ -213,7 +235,7 @@ Function.CCBash_Run {
             SystemCall(CCBashSys.SYS_EXECVE, "/bin/sh", argv, envp)
             SystemCall(CCBashSys.SYS_EXIT, 127, 0, 0, 0, 0)
         }
-        StoreValue(pid_box, pid)
+        WRMEM_64(pid_box, pid)
         SystemCall(CCBashSys.SYS_SETPGID, pid, pid, 0, 0, 0)
 
         // Parent: close write end.
@@ -241,7 +263,7 @@ Function.CCBash_Run {
 
             free_room = Subtract(CCBashConst.MAX_OUTPUT, used)
             IfCondition LessEqual(free_room, 0) ThenBlock: {
-                StoreValue(out_truncated_ptr, 1, "dword")
+                WRMEM_32(out_truncated_ptr, 1)
                 // Drain remaining within remaining time so child doesn't block on write.
                 WhileLoop 1 {
                     now2 = SystemCall(CCBashSys.SYS_TIME, 0, 0, 0, 0, 0)
@@ -251,11 +273,11 @@ Function.CCBash_Run {
                     }
                     remain_ms3 = Multiply(Subtract(deadline, now2), 1000)
                     IfCondition GreaterThan(remain_ms3, 1000) ThenBlock: { remain_ms3 = 1000 }
-                    StoreValue(pfd, pipe_r, "dword")
-                    SetByte(pfd, 4, CCBashSys.POLLIN)
-                    SetByte(pfd, 5, 0)
-                    SetByte(pfd, 6, 0)
-                    SetByte(pfd, 7, 0)
+                    WRMEM_32(pfd, pipe_r)
+                    WRMEM_8(pfd, 4, CCBashSys.POLLIN)
+                    WRMEM_8(pfd, 5, 0)
+                    WRMEM_8(pfd, 6, 0)
+                    WRMEM_8(pfd, 7, 0)
                     pr3 = SystemCall(CCBashSys.SYS_POLL, pfd, 1, remain_ms3, 0, 0)
                     IfCondition LessEqual(pr3, 0) ThenBlock: { BreakLoop }
                     dn = SystemCall(CCBashSys.SYS_READ, pipe_r, chunk, CCBashConst.READ_CHUNK, 0, 0)
@@ -267,11 +289,11 @@ Function.CCBash_Run {
             // Poll with up to 1s slices so deadline is checked each iteration.
             remain_ms = Multiply(Subtract(deadline, now), 1000)
             IfCondition GreaterThan(remain_ms, 1000) ThenBlock: { remain_ms = 1000 }
-            StoreValue(pfd, pipe_r, "dword")
-            SetByte(pfd, 4, CCBashSys.POLLIN)
-            SetByte(pfd, 5, 0)
-            SetByte(pfd, 6, 0)
-            SetByte(pfd, 7, 0)
+            WRMEM_32(pfd, pipe_r)
+            WRMEM_8(pfd, 4, CCBashSys.POLLIN)
+            WRMEM_8(pfd, 5, 0)
+            WRMEM_8(pfd, 6, 0)
+            WRMEM_8(pfd, 7, 0)
             poll_r = SystemCall(CCBashSys.SYS_POLL, pfd, 1, remain_ms, 0, 0)
 
             IfCondition EqualTo(poll_r, 0) ThenBlock: {
@@ -285,7 +307,7 @@ Function.CCBash_Run {
                 IfCondition LessEqual(n, 0) ThenBlock: { BreakLoop }
                 i = 0
                 WhileLoop LessThan(i, n) {
-                    SetByte(out, Add(body_off, Add(used, i)), GetByte(chunk, i))
+                    WRMEM_8(out, Add(body_off, Add(used, i)), RDMEM_8(chunk, i))
                     i = Add(i, 1)
                 }
                 used = Add(used, n)
@@ -299,7 +321,7 @@ Function.CCBash_Run {
         // Kill the shell group if we hit the deadline. pid <= 1 is never a
         // child (0 is this process's group, 1 is init, negative is a group).
         IfCondition EqualTo(timed_out, 1) ThenBlock: {
-            live = Dereference(pid_box)
+            live = RDMEM_64(pid_box)
             IfCondition GreaterThan(live, 1) ThenBlock: {
                 SystemCall(CCBashSys.SYS_KILL, live, CCBashSys.SIGKILL, 0, 0, 0)
                 SystemCall(CCBashSys.SYS_KILL, Subtract(0, live), CCBashSys.SIGKILL, 0, 0, 0)
@@ -310,7 +332,7 @@ Function.CCBash_Run {
             IfCondition GreaterThan(tn_len, avail) ThenBlock: { tn_len = avail }
             tn = 0
             WhileLoop LessThan(tn, tn_len) {
-                SetByte(out, Add(body_off, Add(used, tn)), GetByte(timeout_note, tn))
+                WRMEM_8(out, Add(body_off, Add(used, tn)), RDMEM_8(timeout_note, tn))
                 tn = Add(tn, 1)
             }
             used = Add(used, tn_len)
@@ -321,19 +343,19 @@ Function.CCBash_Run {
         // If the child still hasn't exited after 10 x 100ms we leave it and
         // treat the exit code as 137 (SIGKILL convention).
         status_buf = Allocate(8)
-        StoreValue(status_buf, 0)
+        WRMEM_64(status_buf, 0)
         raw_status = 0
-        live_pid = Dereference(pid_box)
+        live_pid = RDMEM_64(pid_box)
         wi = 0
         WhileLoop LessThan(wi, 10) {
             wr = SystemCall(CCBashSys.SYS_WAIT4, live_pid, status_buf, CCBashSys.WNOHANG, 0, 0)
             IfCondition NotEqual(wr, 0) ThenBlock: {
-                raw_status = Dereference(status_buf, "dword")
+                raw_status = RDMEM_32(status_buf)
                 wi = 10
             } ElseBlock: {
                 ts = Allocate(16)
-                StoreValue(ts, 0)
-                StoreValue(Add(ts, 8), 100000000)
+                WRMEM_64(ts, 0)
+                WRMEM_64(Add(ts, 8), 100000000)
                 SystemCall(35, ts, 0, 0, 0, 0)
                 Deallocate(ts, 16)
                 wi = Add(wi, 1)
@@ -358,7 +380,7 @@ Function.CCBash_Run {
         plen = StringLength(prefix_str)
         pi = 0
         WhileLoop LessThan(pi, plen) {
-            SetByte(prefix_buf, pi, GetByte(prefix_str, pi))
+            WRMEM_8(prefix_buf, pi, RDMEM_8(prefix_str, pi))
             pi = Add(pi, 1)
         }
         // Encode exit code as decimal (0-255)
@@ -366,10 +388,10 @@ Function.CCBash_Run {
         dlen = StringLength(digits)
         di = 0
         WhileLoop LessThan(di, dlen) {
-            SetByte(prefix_buf, Add(plen, di), GetByte(digits, di))
+            WRMEM_8(prefix_buf, Add(plen, di), RDMEM_8(digits, di))
             di = Add(di, 1)
         }
-        SetByte(prefix_buf, Add(plen, dlen), 10)  // newline
+        WRMEM_8(prefix_buf, Add(plen, dlen), 10)  // newline
         prefix_total = Add(plen, Add(dlen, 1))
 
         // Append a tagged stderr section when the command wrote any.
@@ -380,7 +402,7 @@ Function.CCBash_Run {
             err_buf = Allocate(8001)
             err_used = SystemCall(CCBashSys.SYS_READ, err_fd, err_buf, 8000, 0, 0)
             IfCondition LessThan(err_used, 0) ThenBlock: { err_used = 0 }
-            SetByte(err_buf, err_used, 0)
+            WRMEM_8(err_buf, err_used, 0)
             SystemCall(CCBashSys.SYS_CLOSE, err_fd, 0, 0, 0, 0)
         }
         err_tag = "\n[stderr]\n"
@@ -392,28 +414,28 @@ Function.CCBash_Run {
         final = Allocate(Add(final_len, 1))
         k = 0
         WhileLoop LessThan(k, prefix_total) {
-            SetByte(final, k, GetByte(prefix_buf, k))
+            WRMEM_8(final, k, RDMEM_8(prefix_buf, k))
             k = Add(k, 1)
         }
         m = 0
         WhileLoop LessThan(m, used) {
-            SetByte(final, Add(prefix_total, m), GetByte(out, Add(body_off, m)))
+            WRMEM_8(final, Add(prefix_total, m), RDMEM_8(out, Add(body_off, m)))
             m = Add(m, 1)
         }
         IfCondition GreaterThan(err_used, 0) ThenBlock: {
             et = 0
             WhileLoop LessThan(et, err_tag_len) {
-                SetByte(final, Add(Add(prefix_total, used), et), GetByte(err_tag, et))
+                WRMEM_8(final, Add(Add(prefix_total, used), et), RDMEM_8(err_tag, et))
                 et = Add(et, 1)
             }
             eb = 0
             WhileLoop LessThan(eb, err_used) {
-                SetByte(final, Add(Add(Add(prefix_total, used), err_tag_len), eb), GetByte(err_buf, eb))
+                WRMEM_8(final, Add(Add(Add(prefix_total, used), err_tag_len), eb), RDMEM_8(err_buf, eb))
                 eb = Add(eb, 1)
             }
             Deallocate(err_buf, 8001)
         }
-        SetByte(final, final_len, 0)
+        WRMEM_8(final, final_len, 0)
         Deallocate(prefix_buf, 32)
         Deallocate(out, Add(CCBashConst.MAX_OUTPUT, 64))
         ReturnValue(final)
@@ -448,17 +470,17 @@ Function.CCBash_IsDangerousFind {
         i = 0
         limit = Subtract(len, 5)
         WhileLoop LessEqual(i, limit) {
-            IfCondition EqualTo(GetByte(cmd, i), 102) ThenBlock: {
-                IfCondition EqualTo(GetByte(cmd, Add(i, 1)), 105) ThenBlock: {
-                    IfCondition EqualTo(GetByte(cmd, Add(i, 2)), 110) ThenBlock: {
-                        IfCondition EqualTo(GetByte(cmd, Add(i, 3)), 100) ThenBlock: {
-                            sep   = GetByte(cmd, Add(i, 4))
-                            slash = GetByte(cmd, Add(i, 5))
+            IfCondition EqualTo(RDMEM_8(cmd, i), 102) ThenBlock: {
+                IfCondition EqualTo(RDMEM_8(cmd, Add(i, 1)), 105) ThenBlock: {
+                    IfCondition EqualTo(RDMEM_8(cmd, Add(i, 2)), 110) ThenBlock: {
+                        IfCondition EqualTo(RDMEM_8(cmd, Add(i, 3)), 100) ThenBlock: {
+                            sep   = RDMEM_8(cmd, Add(i, 4))
+                            slash = RDMEM_8(cmd, Add(i, 5))
                             IfCondition EqualTo(slash, 47) ThenBlock: {
                                 c6    = 0
                                 c6pos = Add(i, 6)
                                 IfCondition LessThan(c6pos, len) ThenBlock: {
-                                    c6 = GetByte(cmd, c6pos)
+                                    c6 = RDMEM_8(cmd, c6pos)
                                 }
                                 IfCondition EqualTo(sep, 32) ThenBlock: {
                                     IfCondition EqualTo(CCBash_IsDangerousRoot(c6), 1) ThenBlock: {
@@ -519,12 +541,12 @@ Function.CCBash_ContainsRm {
         i = 0
         limit = Subtract(len, 2)
         WhileLoop LessEqual(i, limit) {
-            IfCondition EqualTo(GetByte(cmd, i), 114) ThenBlock: {           // 'r'
-                IfCondition EqualTo(GetByte(cmd, Add(i, 1)), 109) ThenBlock: { // 'm'
+            IfCondition EqualTo(RDMEM_8(cmd, i), 114) ThenBlock: {           // 'r'
+                IfCondition EqualTo(RDMEM_8(cmd, Add(i, 1)), 109) ThenBlock: { // 'm'
                     before_ok = 0
                     IfCondition EqualTo(i, 0) ThenBlock: { before_ok = 1 }
                     IfCondition GreaterThan(i, 0) ThenBlock: {
-                        bp = GetByte(cmd, Subtract(i, 1))
+                        bp = RDMEM_8(cmd, Subtract(i, 1))
                         IfCondition EqualTo(bp, 32)  ThenBlock: { before_ok = 1 }  // space
                         IfCondition EqualTo(bp, 9)   ThenBlock: { before_ok = 1 }  // tab
                         IfCondition EqualTo(bp, 10)  ThenBlock: { before_ok = 1 }  // newline
@@ -538,7 +560,7 @@ Function.CCBash_ContainsRm {
                         next_pos = Add(i, 2)
                         IfCondition GreaterEqual(next_pos, len) ThenBlock: { after_ok = 1 }
                         IfCondition LessThan(next_pos, len) ThenBlock: {
-                            ap = GetByte(cmd, next_pos)
+                            ap = RDMEM_8(cmd, next_pos)
                             IfCondition EqualTo(ap, 32)  ThenBlock: { after_ok = 1 }  // space
                             IfCondition EqualTo(ap, 9)   ThenBlock: { after_ok = 1 }  // tab
                             IfCondition EqualTo(ap, 10)  ThenBlock: { after_ok = 1 }  // newline
@@ -573,7 +595,7 @@ Function.CCBash_ContainsWord {
             match = 1
             k = 0
             WhileLoop LessThan(k, word_len) {
-                IfCondition NotEqual(GetByte(cmd, Add(i, k)), GetByte(word, k)) ThenBlock: {
+                IfCondition NotEqual(RDMEM_8(cmd, Add(i, k)), RDMEM_8(word, k)) ThenBlock: {
                     match = 0
                     BreakLoop
                 }
@@ -583,7 +605,7 @@ Function.CCBash_ContainsWord {
                 before_ok = 0
                 IfCondition EqualTo(i, 0) ThenBlock: { before_ok = 1 }
                 IfCondition GreaterThan(i, 0) ThenBlock: {
-                    bp = GetByte(cmd, Subtract(i, 1))
+                    bp = RDMEM_8(cmd, Subtract(i, 1))
                     IfCondition EqualTo(bp, 32)  ThenBlock: { before_ok = 1 }
                     IfCondition EqualTo(bp, 9)   ThenBlock: { before_ok = 1 }
                     IfCondition EqualTo(bp, 10)  ThenBlock: { before_ok = 1 }
@@ -597,7 +619,7 @@ Function.CCBash_ContainsWord {
                     np = Add(i, word_len)
                     IfCondition GreaterEqual(np, cmd_len) ThenBlock: { after_ok = 1 }
                     IfCondition LessThan(np, cmd_len) ThenBlock: {
-                        ap = GetByte(cmd, np)
+                        ap = RDMEM_8(cmd, np)
                         IfCondition EqualTo(ap, 32)  ThenBlock: { after_ok = 1 }
                         IfCondition EqualTo(ap, 9)   ThenBlock: { after_ok = 1 }
                         IfCondition EqualTo(ap, 10)  ThenBlock: { after_ok = 1 }
@@ -652,26 +674,26 @@ Function.CCBash_ContainsPipeToShell {
         len = StringLength(cmd)
         i = 0
         WhileLoop LessThan(i, len) {
-            IfCondition EqualTo(GetByte(cmd, i), 124) ThenBlock: {  // '|'
+            IfCondition EqualTo(RDMEM_8(cmd, i), 124) ThenBlock: {  // '|'
                 is_real_pipe = 1
                 IfCondition LessThan(Add(i, 1), len) ThenBlock: {
-                    IfCondition EqualTo(GetByte(cmd, Add(i, 1)), 124) ThenBlock: {
+                    IfCondition EqualTo(RDMEM_8(cmd, Add(i, 1)), 124) ThenBlock: {
                         is_real_pipe = 0  // || is logical OR, not a pipe
                     }
                 }
                 IfCondition EqualTo(is_real_pipe, 1) ThenBlock: {
                     j = Add(i, 1)
                     WhileLoop LessThan(j, len) {
-                        b = GetByte(cmd, j)
+                        b = RDMEM_8(cmd, j)
                         IfCondition And(NotEqual(b, 32), NotEqual(b, 9)) ThenBlock: { BreakLoop }
                         j = Add(j, 1)
                     }
                     // If token is an absolute path, strip to basename first
-                    IfCondition EqualTo(GetByte(cmd, j), 47) ThenBlock: {  // '/'
+                    IfCondition EqualTo(RDMEM_8(cmd, j), 47) ThenBlock: {  // '/'
                         last_sl = j
                         sk = j
                         WhileLoop LessThan(sk, len) {
-                            bsk = GetByte(cmd, sk)
+                            bsk = RDMEM_8(cmd, sk)
                             IfCondition EqualTo(bsk, 0)  ThenBlock: { BreakLoop }
                             IfCondition EqualTo(bsk, 32) ThenBlock: { BreakLoop }
                             IfCondition EqualTo(bsk, 9)  ThenBlock: { BreakLoop }
@@ -683,11 +705,11 @@ Function.CCBash_ContainsPipeToShell {
                     }
                     // Check for "sh" followed by word boundary
                     IfCondition LessThan(Add(j, 1), len) ThenBlock: {
-                        IfCondition EqualTo(GetByte(cmd, j), 115) ThenBlock: {           // 's'
-                            IfCondition EqualTo(GetByte(cmd, Add(j, 1)), 104) ThenBlock: { // 'h'
+                        IfCondition EqualTo(RDMEM_8(cmd, j), 115) ThenBlock: {           // 's'
+                            IfCondition EqualTo(RDMEM_8(cmd, Add(j, 1)), 104) ThenBlock: { // 'h'
                                 ap = 0
                                 IfCondition LessThan(Add(j, 2), len) ThenBlock: {
-                                    ap = GetByte(cmd, Add(j, 2))
+                                    ap = RDMEM_8(cmd, Add(j, 2))
                                 }
                                 IfCondition EqualTo(ap, 0)  ThenBlock: { ReturnValue(1) }
                                 IfCondition EqualTo(ap, 32) ThenBlock: { ReturnValue(1) }
@@ -698,13 +720,13 @@ Function.CCBash_ContainsPipeToShell {
                     }
                     // Check for "bash" followed by word boundary
                     IfCondition LessThan(Add(j, 3), len) ThenBlock: {
-                        IfCondition EqualTo(GetByte(cmd, j), 98) ThenBlock: {               // 'b'
-                            IfCondition EqualTo(GetByte(cmd, Add(j, 1)), 97) ThenBlock: {   // 'a'
-                                IfCondition EqualTo(GetByte(cmd, Add(j, 2)), 115) ThenBlock: { // 's'
-                                    IfCondition EqualTo(GetByte(cmd, Add(j, 3)), 104) ThenBlock: { // 'h'
+                        IfCondition EqualTo(RDMEM_8(cmd, j), 98) ThenBlock: {               // 'b'
+                            IfCondition EqualTo(RDMEM_8(cmd, Add(j, 1)), 97) ThenBlock: {   // 'a'
+                                IfCondition EqualTo(RDMEM_8(cmd, Add(j, 2)), 115) ThenBlock: { // 's'
+                                    IfCondition EqualTo(RDMEM_8(cmd, Add(j, 3)), 104) ThenBlock: { // 'h'
                                         ap2 = 0
                                         IfCondition LessThan(Add(j, 4), len) ThenBlock: {
-                                            ap2 = GetByte(cmd, Add(j, 4))
+                                            ap2 = RDMEM_8(cmd, Add(j, 4))
                                         }
                                         IfCondition EqualTo(ap2, 0)  ThenBlock: { ReturnValue(1) }
                                         IfCondition EqualTo(ap2, 32) ThenBlock: { ReturnValue(1) }
@@ -735,7 +757,7 @@ Function.CCBash_StartsAt {
         IfCondition GreaterThan(Add(j, n), len) ThenBlock: { ReturnValue(0) }
         k = 0
         WhileLoop LessThan(k, n) {
-            IfCondition NotEqual(GetByte(cmd, Add(j, k)), GetByte(lit, k)) ThenBlock: {
+            IfCondition NotEqual(RDMEM_8(cmd, Add(j, k)), RDMEM_8(lit, k)) ThenBlock: {
                 ReturnValue(0)
             }
             k = Add(k, 1)
@@ -755,7 +777,7 @@ Function.CCBash_MatchBounded {
         IfCondition EqualTo(CCBash_StartsAt(cmd, len, j, lit), 0) ThenBlock: { ReturnValue(0) }
         n = StringLength(lit)
         IfCondition EqualTo(Add(j, n), len) ThenBlock: { ReturnValue(1) }
-        b = GetByte(cmd, Add(j, n))
+        b = RDMEM_8(cmd, Add(j, n))
         IfCondition EqualTo(b, 32)  ThenBlock: { ReturnValue(1) }  // space
         IfCondition EqualTo(b, 9)   ThenBlock: { ReturnValue(1) }  // tab
         IfCondition EqualTo(b, 10)  ThenBlock: { ReturnValue(1) }  // newline
@@ -797,22 +819,22 @@ Function.CCBash_IsRedirectToSystemPath {
         i = 0
         limit = Subtract(len, 2)
         WhileLoop LessEqual(i, limit) {
-            IfCondition EqualTo(GetByte(cmd, i), 62) ThenBlock: {  // '>'
+            IfCondition EqualTo(RDMEM_8(cmd, i), 62) ThenBlock: {  // '>'
                 // Skip second '>' if present (>>)
                 j = Add(i, 1)
-                IfCondition EqualTo(GetByte(cmd, j), 62) ThenBlock: { j = Add(j, 1) }
+                IfCondition EqualTo(RDMEM_8(cmd, j), 62) ThenBlock: { j = Add(j, 1) }
                 // Skip spaces/tabs after >
                 WhileLoop LessThan(j, len) {
-                    b = GetByte(cmd, j)
+                    b = RDMEM_8(cmd, j)
                     IfCondition And(NotEqual(b, 32), NotEqual(b, 9)) ThenBlock: { BreakLoop }
                     j = Add(j, 1)
                 }
                 // Check if next char is '/'
                 IfCondition LessThan(j, len) ThenBlock: {
-                    IfCondition EqualTo(GetByte(cmd, j), 47) ThenBlock: {  // '/'
+                    IfCondition EqualTo(RDMEM_8(cmd, j), 47) ThenBlock: {  // '/'
                         c_after = 0
                         IfCondition LessThan(Add(j, 1), len) ThenBlock: {
-                            c_after = GetByte(cmd, Add(j, 1))
+                            c_after = RDMEM_8(cmd, Add(j, 1))
                         }
                         IfCondition EqualTo(CCBash_IsRmSystemRoot(c_after), 1) ThenBlock: {
                             allowed = 0
@@ -852,11 +874,11 @@ Function.CCBash_SudoAllowed {
         WhileLoop LessThan(i, n) {
             is_home = 0
             IfCondition LessThan(Add(i, 4), n) ThenBlock: {
-                IfCondition EqualTo(GetByte(buf, i), 72) ThenBlock: {
-                    IfCondition EqualTo(GetByte(buf, Add(i, 1)), 79) ThenBlock: {
-                        IfCondition EqualTo(GetByte(buf, Add(i, 2)), 77) ThenBlock: {
-                            IfCondition EqualTo(GetByte(buf, Add(i, 3)), 69) ThenBlock: {
-                                IfCondition EqualTo(GetByte(buf, Add(i, 4)), 61) ThenBlock: {
+                IfCondition EqualTo(RDMEM_8(buf, i), 72) ThenBlock: {
+                    IfCondition EqualTo(RDMEM_8(buf, Add(i, 1)), 79) ThenBlock: {
+                        IfCondition EqualTo(RDMEM_8(buf, Add(i, 2)), 77) ThenBlock: {
+                            IfCondition EqualTo(RDMEM_8(buf, Add(i, 3)), 69) ThenBlock: {
+                                IfCondition EqualTo(RDMEM_8(buf, Add(i, 4)), 61) ThenBlock: {
                                     is_home = 1
                                 }
                             }
@@ -866,7 +888,7 @@ Function.CCBash_SudoAllowed {
             }
             entry_end = i
             WhileLoop LessThan(entry_end, n) {
-                IfCondition EqualTo(GetByte(buf, entry_end), 0) ThenBlock: { BreakLoop }
+                IfCondition EqualTo(RDMEM_8(buf, entry_end), 0) ThenBlock: { BreakLoop }
                 entry_end = Add(entry_end, 1)
             }
             IfCondition EqualTo(is_home, 1) ThenBlock: {
@@ -876,10 +898,10 @@ Function.CCBash_SudoAllowed {
                     home = Allocate(Add(val_len, 1))
                     k = 0
                     WhileLoop LessThan(k, val_len) {
-                        SetByte(home, k, GetByte(buf, Add(val_start, k)))
+                        WRMEM_8(home, k, RDMEM_8(buf, Add(val_start, k)))
                         k = Add(k, 1)
                     }
-                    SetByte(home, val_len, 0)
+                    WRMEM_8(home, val_len, 0)
                     i = n
                 }
             }
@@ -913,10 +935,10 @@ Function.CCBash_ContainsSudo {
         i = 0
         limit = Subtract(len, 4)
         WhileLoop LessEqual(i, limit) {
-            IfCondition EqualTo(GetByte(cmd, i), 115) ThenBlock: {           // 's'
-                IfCondition EqualTo(GetByte(cmd, Add(i, 1)), 117) ThenBlock: {   // 'u'
-                    IfCondition EqualTo(GetByte(cmd, Add(i, 2)), 100) ThenBlock: {   // 'd'
-                        IfCondition EqualTo(GetByte(cmd, Add(i, 3)), 111) ThenBlock: {   // 'o'
+            IfCondition EqualTo(RDMEM_8(cmd, i), 115) ThenBlock: {           // 's'
+                IfCondition EqualTo(RDMEM_8(cmd, Add(i, 1)), 117) ThenBlock: {   // 'u'
+                    IfCondition EqualTo(RDMEM_8(cmd, Add(i, 2)), 100) ThenBlock: {   // 'd'
+                        IfCondition EqualTo(RDMEM_8(cmd, Add(i, 3)), 111) ThenBlock: {   // 'o'
                             ReturnValue(1)
                         }
                     }
@@ -939,16 +961,16 @@ Function.CCBash_StripAnsi {
         si = 0
         di = 0
         WhileLoop LessThan(si, slen) {
-            ch = GetByte(buf, si)
+            ch = RDMEM_8(buf, si)
             IfCondition EqualTo(ch, 27) ThenBlock: {
                 si = Add(si, 1)
                 IfCondition LessThan(si, slen) ThenBlock: {
-                    next = GetByte(buf, si)
+                    next = RDMEM_8(buf, si)
                     si = Add(si, 1)
                     IfCondition EqualTo(next, 91) ThenBlock: {
                         // CSI (ESC [): skip until final byte in 0x40–0x7E
                         WhileLoop LessThan(si, slen) {
-                            b = GetByte(buf, si)
+                            b = RDMEM_8(buf, si)
                             si = Add(si, 1)
                             IfCondition And(GreaterEqual(b, 64), LessEqual(b, 126)) ThenBlock: {
                                 BreakLoop
@@ -958,12 +980,12 @@ Function.CCBash_StripAnsi {
                         IfCondition EqualTo(next, 93) ThenBlock: {
                             // OSC (ESC ]): skip until BEL (0x07) or ESC '\'
                             WhileLoop LessThan(si, slen) {
-                                b = GetByte(buf, si)
+                                b = RDMEM_8(buf, si)
                                 si = Add(si, 1)
                                 IfCondition EqualTo(b, 7) ThenBlock: { BreakLoop }
                                 IfCondition EqualTo(b, 27) ThenBlock: {
                                     IfCondition LessThan(si, slen) ThenBlock: {
-                                        IfCondition EqualTo(GetByte(buf, si), 92) ThenBlock: {
+                                        IfCondition EqualTo(RDMEM_8(buf, si), 92) ThenBlock: {
                                             si = Add(si, 1)
                                         }
                                     }
@@ -975,12 +997,12 @@ Function.CCBash_StripAnsi {
                     }
                 }
             } ElseBlock: {
-                SetByte(buf, di, ch)
+                WRMEM_8(buf, di, ch)
                 di = Add(di, 1)
                 si = Add(si, 1)
             }
         }
-        SetByte(buf, di, 0)
+        WRMEM_8(buf, di, 0)
     }
 }
 
@@ -994,7 +1016,10 @@ Function.CCBash_SendError {
         IfCondition NotEqual(id, 0) ThenBlock: { JSON.SetString(resp, "id", id) }
         JSON.SetBool(resp, "ok", 0)
         JSON.SetString(resp, "error", error_msg)
-        PlatformIPC_SendMsg(client_fd, JSON.SerializeObject(resp))
+        wire = JSON.SerializeObject(resp)
+        PlatformIPC_SendMsg(client_fd, wire)
+        Deallocate(wire, Add(StringLength(wire), 1))
+        Ipc_FreeShallow(resp)
     }
 }
 
@@ -1010,7 +1035,10 @@ Function.CCBash_SendResult {
         JSON.SetBool(resp, "ok", 1)
         IfCondition NotEqual(content, 0) ThenBlock: { JSON.SetString(resp, "content", content) }
         IfCondition EqualTo(truncated, 1) ThenBlock: { JSON.SetBool(resp, "truncated", 1) }
-        PlatformIPC_SendMsg(client_fd, JSON.SerializeObject(resp))
+        wire = JSON.SerializeObject(resp)
+        PlatformIPC_SendMsg(client_fd, wire)
+        Deallocate(wire, Add(StringLength(wire), 1))
+        Ipc_FreeShallow(resp)
     }
 }
 
@@ -1023,7 +1051,14 @@ Function.CCBash_SendSchema {
         resp = JSON.NewObject()
         JSON.SetString(resp, "method", "schema_response")
         IfCondition NotEqual(schema_obj, 0) ThenBlock: { JSON.SetObject(resp, "schema", schema_obj) }
-        PlatformIPC_SendMsg(client_fd, JSON.SerializeObject(resp))
+        wire = JSON.SerializeObject(resp)
+        PlatformIPC_SendMsg(client_fd, wire)
+        Deallocate(wire, Add(StringLength(wire), 1))
+        Ipc_FreeShallow(resp)
+        JSON.Free(parsed)
+        IfCondition NotEqual(schema_str, 0) ThenBlock: {
+            Deallocate(schema_str, Add(StringLength(schema_str), 1))
+        }
     }
 }
 
@@ -1107,10 +1142,10 @@ Function.CCBash_HandleRequest {
                 timeout_secs = StringToInt(timeout_str)
             }
             trunc_holder = Allocate(8)
-            StoreValue(trunc_holder, 0, "dword")
+            WRMEM_32(trunc_holder, 0)
             content = CCBash_Run(cmd, timeout_secs, trunc_holder)
             IfCondition NotEqual(content, 0) ThenBlock: { CCBash_StripAnsi(content) }
-            truncated = Dereference(trunc_holder, "dword")
+            truncated = RDMEM_32(trunc_holder)
             Deallocate(trunc_holder, 8)
             IfCondition EqualTo(content, 0) ThenBlock: {
                 CCBash_SendError(client_fd, id, "fork/exec failed")
@@ -1151,21 +1186,21 @@ SubRoutine.Main {
             done = 0
             pfd  = Allocate(16)
             WhileLoop EqualTo(done, 0) {
-                StoreValue(pfd, client_fd, "dword")
-                SetByte(pfd, 4, 1)
-                SetByte(pfd, 5, 0)
-                SetByte(pfd, 6, 0)
-                SetByte(pfd, 7, 0)
-                StoreValue(Add(pfd, 8), CCBashState.listen_fd, "dword")
-                SetByte(pfd, 12, 1)
-                SetByte(pfd, 13, 0)
-                SetByte(pfd, 14, 0)
-                SetByte(pfd, 15, 0)
+                WRMEM_32(pfd, client_fd)
+                WRMEM_8(pfd, 4, 1)
+                WRMEM_8(pfd, 5, 0)
+                WRMEM_8(pfd, 6, 0)
+                WRMEM_8(pfd, 7, 0)
+                WRMEM_32(Add(pfd, 8), CCBashState.listen_fd)
+                WRMEM_8(pfd, 12, 1)
+                WRMEM_8(pfd, 13, 0)
+                WRMEM_8(pfd, 14, 0)
+                WRMEM_8(pfd, 15, 0)
 
                 SystemCall(CCBashSys.SYS_POLL, pfd, 2, -1, 0, 0)
 
-                rev_client = GetByte(pfd, 6)
-                rev_listen = GetByte(pfd, 14)
+                rev_client = RDMEM_8(pfd, 6)
+                rev_listen = RDMEM_8(pfd, 14)
 
                 IfCondition NotEqual(rev_listen, 0) ThenBlock: {
                     new_fd = PlatformIPC_Accept(CCBashState.listen_fd)
@@ -1175,6 +1210,7 @@ SubRoutine.Main {
                         IfCondition NotEqual(mcp_req, 0) ThenBlock: {
                             IfCondition NotEqual(mcp_req, -1) ThenBlock: {
                                 CCBash_HandleRequest(new_fd, mcp_req)
+                                Deallocate(mcp_req, Add(StringLength(mcp_req), 1))
                             }
                         }
                         PlatformIPC_Close(new_fd)
@@ -1187,6 +1223,7 @@ SubRoutine.Main {
                     IfCondition NotEqual(req, 0) ThenBlock: {
                         IfCondition NotEqual(req, -1) ThenBlock: {
                             CCBash_HandleRequest(client_fd, req)
+                            Deallocate(req, Add(StringLength(req), 1))
                         }
                     }
                 }

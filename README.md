@@ -99,7 +99,7 @@ See [`vm/README.md`](vm/README.md) for the guest setup details.
 
 The guest environment is a headless Debian 13 genericcloud VM. SSH and the bot API stay on the host loopback. The install flow creates the disk image, seed image, and SSH keys locally; these are not tracked in git.
 
-`run.sh` forwards `127.0.0.1:2222` to the guest SSH port, and `127.0.0.1:8080` to the guest port 8080. `stop.sh` asks the guest to power off.
+`run.sh` forwards `127.0.0.1:2223` to the guest SSH port, and `127.0.0.1:8081` to guest port 8080. `stop.sh` asks the guest to power off.
 
 ## Desktop / GTK notes
 
@@ -140,7 +140,7 @@ The guest runs the static binaries and does not need a compiler installed on the
 
 The agent loop has no tool-chain cap and no 5-minute wall clock. It keeps calling tools until the model stops or the turn fails.
 
-`--serve` listens on `127.0.0.1`. The QEMU forwarding reaches the guest NIC, so the guest serve port is `8081` and `socat` on the guest bridges the host-to-guest traffic.
+`--serve` listens on guest `127.0.0.1:8081`. The host forward is `127.0.0.1:8081` to guest port 8080, and `socat` on the guest bridges that to the serve port.
 
 ## Security and data handling
 

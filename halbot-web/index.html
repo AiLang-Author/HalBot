@@ -272,6 +272,7 @@ async function sendMessage(text) {
         sessionStorage.setItem("halbot.session", sessionId);
       }
       if (ev.event === "text_delta" && ev.data.text) reply += ev.data.text;
+      if (ev.event === "error") reply += "[failed] " + ev.data.error + " (request " + ev.data.request_id + ")";
     }
   }
   return reply;

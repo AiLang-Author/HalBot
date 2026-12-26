@@ -210,16 +210,16 @@ Function.Auth_ReadLine {
         WhileLoop LessThan(used, Subtract(maxlen, 1)) {
             n = SystemCall(AuthSys.SYS_READ, 0, Add(buf, used), 1, 0, 0)
             IfCondition LessEqual(n, 0) ThenBlock: { BreakLoop }
-            ch = GetByte(buf, used)
+            ch = RDMEM_8(buf, used)
             IfCondition EqualTo(ch, 10) ThenBlock: { BreakLoop }
             used = Add(used, 1)
         }
         // Strip trailing CR if present
         IfCondition GreaterThan(used, 0) ThenBlock: {
-            last = GetByte(buf, Subtract(used, 1))
+            last = RDMEM_8(buf, Subtract(used, 1))
             IfCondition EqualTo(last, 13) ThenBlock: { used = Subtract(used, 1) }
         }
-        SetByte(buf, used, 0)
+        WRMEM_8(buf, used, 0)
         ReturnValue(used)
     }
 }
@@ -232,15 +232,15 @@ Function.Auth_ExtractCodeFromUrl {
         len = StringLength(url)
         i = 0
         WhileLoop LessThan(i, Subtract(len, 4)) {
-            IfCondition EqualTo(GetByte(url, i), 99) ThenBlock: {       // c
-                IfCondition EqualTo(GetByte(url, Add(i, 1)), 111) ThenBlock: { // o
-                    IfCondition EqualTo(GetByte(url, Add(i, 2)), 100) ThenBlock: { // d
-                        IfCondition EqualTo(GetByte(url, Add(i, 3)), 101) ThenBlock: { // e
-                            IfCondition EqualTo(GetByte(url, Add(i, 4)), 61) ThenBlock: { // =
+            IfCondition EqualTo(RDMEM_8(url, i), 99) ThenBlock: {       // c
+                IfCondition EqualTo(RDMEM_8(url, Add(i, 1)), 111) ThenBlock: { // o
+                    IfCondition EqualTo(RDMEM_8(url, Add(i, 2)), 100) ThenBlock: { // d
+                        IfCondition EqualTo(RDMEM_8(url, Add(i, 3)), 101) ThenBlock: { // e
+                            IfCondition EqualTo(RDMEM_8(url, Add(i, 4)), 61) ThenBlock: { // =
                                 start = Add(i, 5)
                                 end = start
                                 WhileLoop LessThan(end, len) {
-                                    ch = GetByte(url, end)
+                                    ch = RDMEM_8(url, end)
                                     IfCondition Or(EqualTo(ch, 38), EqualTo(ch, 35)) ThenBlock: { BreakLoop } // & or #
                                     end = Add(end, 1)
                                 }
@@ -249,10 +249,10 @@ Function.Auth_ExtractCodeFromUrl {
                                 IfCondition EqualTo(code_str, 0) ThenBlock: { ReturnValue(url) }
                                 k = 0
                                 WhileLoop LessThan(k, code_len) {
-                                    SetByte(code_str, k, GetByte(url, Add(start, k)))
+                                    WRMEM_8(code_str, k, RDMEM_8(url, Add(start, k)))
                                     k = Add(k, 1)
                                 }
-                                SetByte(code_str, code_len, 0)
+                                WRMEM_8(code_str, code_len, 0)
                                 ReturnValue(code_str)
                             }
                         }
@@ -277,7 +277,7 @@ Function.Auth_URLEncode {
         i = 0
         j = 0
         WhileLoop LessThan(i, len) {
-            ch = GetByte(str, i)
+            ch = RDMEM_8(str, i)
             is_safe = 0
             IfCondition And(GreaterEqual(ch, 48), LessEqual(ch, 57)) ThenBlock: { is_safe = 1 }
             IfCondition And(GreaterEqual(ch, 65), LessEqual(ch, 90)) ThenBlock: { is_safe = 1 }
@@ -288,21 +288,21 @@ Function.Auth_URLEncode {
             IfCondition EqualTo(ch, 126) ThenBlock: { is_safe = 1 }
 
             IfCondition EqualTo(is_safe, 1) ThenBlock: {
-                SetByte(out, j, ch)
+                WRMEM_8(out, j, ch)
                 j = Add(j, 1)
             } ElseBlock: {
-                SetByte(out, j, 37)
+                WRMEM_8(out, j, 37)
                 j = Add(j, 1)
                 high = Divide(ch, 16)
                 low = Modulo(ch, 16)
-                IfCondition LessThan(high, 10) ThenBlock: { SetByte(out, j, Add(high, 48)) } ElseBlock: { SetByte(out, j, Add(high, 55)) }
+                IfCondition LessThan(high, 10) ThenBlock: { WRMEM_8(out, j, Add(high, 48)) } ElseBlock: { WRMEM_8(out, j, Add(high, 55)) }
                 j = Add(j, 1)
-                IfCondition LessThan(low, 10) ThenBlock: { SetByte(out, j, Add(low, 48)) } ElseBlock: { SetByte(out, j, Add(low, 55)) }
+                IfCondition LessThan(low, 10) ThenBlock: { WRMEM_8(out, j, Add(low, 48)) } ElseBlock: { WRMEM_8(out, j, Add(low, 55)) }
                 j = Add(j, 1)
             }
             i = Add(i, 1)
         }
-        SetByte(out, j, 0)
+        WRMEM_8(out, j, 0)
         ReturnValue(out)
     }
 }
@@ -345,18 +345,18 @@ Function.Auth_PostTokenWithSecret {
                 i = 0
                 WhileLoop LessThan(i, n) { 
                     IfCondition LessThan(used, 65530) ThenBlock: {
-                        SetByte(resp, used, GetByte(chunk, i))
+                        WRMEM_8(resp, used, RDMEM_8(chunk, i))
                         used = Add(used, 1)
                     }
                     i = Add(i, 1) 
                 }
             }
             IfCondition LessThan(used, 65530) ThenBlock: {
-                SetByte(resp, used, 10)
+                WRMEM_8(resp, used, 10)
                 used = Add(used, 1)
             }
         }
-        SetByte(resp, used, 0)
+        WRMEM_8(resp, used, 0)
         HTTP.CloseStream(handle)
 
         parsed = ParseJSON(resp)
@@ -451,8 +451,8 @@ Function.Auth_RunPasteFlow {
         code_only = Auth_ExtractCodeFromUrl(buf)
         i = 0
         WhileLoop LessThan(i, StringLength(code_only)) {
-            IfCondition EqualTo(GetByte(code_only, i), 35) ThenBlock: {   // '#' = 35
-                SetByte(code_only, i, 0)
+            IfCondition EqualTo(RDMEM_8(code_only, i), 35) ThenBlock: {   // '#' = 35
+                WRMEM_8(code_only, i, 0)
                 BreakLoop
             }
             i = Add(i, 1)
@@ -579,25 +579,25 @@ Function.Auth_GetHome {
         // Scan for HOME=
         i = 0
         WhileLoop LessThan(i, n) {
-            IfCondition EqualTo(GetByte(buf, i), 72) ThenBlock: {
-                IfCondition EqualTo(GetByte(buf, Add(i, 1)), 79) ThenBlock: {
-                    IfCondition EqualTo(GetByte(buf, Add(i, 2)), 77) ThenBlock: {
-                        IfCondition EqualTo(GetByte(buf, Add(i, 3)), 69) ThenBlock: {
-                            IfCondition EqualTo(GetByte(buf, Add(i, 4)), 61) ThenBlock: {
+            IfCondition EqualTo(RDMEM_8(buf, i), 72) ThenBlock: {
+                IfCondition EqualTo(RDMEM_8(buf, Add(i, 1)), 79) ThenBlock: {
+                    IfCondition EqualTo(RDMEM_8(buf, Add(i, 2)), 77) ThenBlock: {
+                        IfCondition EqualTo(RDMEM_8(buf, Add(i, 3)), 69) ThenBlock: {
+                            IfCondition EqualTo(RDMEM_8(buf, Add(i, 4)), 61) ThenBlock: {
                                 val_start = Add(i, 5)
                                 val_end = val_start
                                 WhileLoop LessThan(val_end, n) {
-                                    IfCondition EqualTo(GetByte(buf, val_end), 0) ThenBlock: { BreakLoop }
+                                    IfCondition EqualTo(RDMEM_8(buf, val_end), 0) ThenBlock: { BreakLoop }
                                     val_end = Add(val_end, 1)
                                 }
                                 val_len = Subtract(val_end, val_start)
                                 out = Allocate(Add(val_len, 1))
                                 k = 0
                                 WhileLoop LessThan(k, val_len) {
-                                    SetByte(out, k, GetByte(buf, Add(val_start, k)))
+                                    WRMEM_8(out, k, RDMEM_8(buf, Add(val_start, k)))
                                     k = Add(k, 1)
                                 }
-                                SetByte(out, val_len, 0)
+                                WRMEM_8(out, val_len, 0)
                                 Deallocate(buf, 8192)
                                 ReturnValue(out)
                             }
@@ -607,7 +607,7 @@ Function.Auth_GetHome {
             }
             // Skip to next env entry (past null terminator)
             WhileLoop LessThan(i, n) {
-                IfCondition EqualTo(GetByte(buf, i), 0) ThenBlock: { BreakLoop }
+                IfCondition EqualTo(RDMEM_8(buf, i), 0) ThenBlock: { BreakLoop }
                 i = Add(i, 1)
             }
             i = Add(i, 1)
@@ -659,18 +659,18 @@ Function.Auth_ReadKeyFile {
             Deallocate(buf, 256)
             ReturnValue(0)
         } ElseBlock: {
-            SetByte(buf, nr, 0)
+            WRMEM_8(buf, nr, 0)
             // Strip trailing whitespace / newlines
             i = Subtract(nr, 1)
             WhileLoop GreaterEqual(i, 0) {
-                ch = GetByte(buf, i)
+                ch = RDMEM_8(buf, i)
                 is_ws = 0
                 IfCondition EqualTo(ch, 10) ThenBlock: { is_ws = 1 }
                 IfCondition EqualTo(ch, 13) ThenBlock: { is_ws = 1 }
                 IfCondition EqualTo(ch, 32) ThenBlock: { is_ws = 1 }
                 IfCondition EqualTo(ch,  9) ThenBlock: { is_ws = 1 }
                 IfCondition EqualTo(is_ws, 1) ThenBlock: {
-                    SetByte(buf, i, 0)
+                    WRMEM_8(buf, i, 0)
                     i = Subtract(i, 1)
                 } ElseBlock: {
                     i = -1

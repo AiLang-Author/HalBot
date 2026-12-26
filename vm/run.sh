@@ -22,8 +22,8 @@ qemu-system-x86_64 \
     -qmp unix:"$PWD/qmp.sock",server,nowait \
     -drive file="$PWD/disk.qcow2",if=virtio,format=qcow2,discard=unmap \
     -drive file="$PWD/seed.img",if=virtio,format=raw,readonly=on \
-    -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:8080-:8080
+    -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2223-:22,hostfwd=tcp:127.0.0.1:8081-:8080
 
 echo "started pid $(cat halbot.pid)"
-echo "ssh: ssh -i $PWD/keys/id_ed25519 -p 2222 halbot@127.0.0.1"
-echo "api forward: 127.0.0.1:8080 -> guest:8080"
+echo "ssh: ssh -i $PWD/keys/id_ed25519 -p 2223 halbot@127.0.0.1"
+echo "api forward: 127.0.0.1:8081 -> guest:8080"

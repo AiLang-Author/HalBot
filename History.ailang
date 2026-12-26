@@ -272,7 +272,7 @@ Function.History_Own {
         n = StringLength(src)
         dst = Allocate(Add(n, 1))
         MemoryCopy(dst, src, n)
-        SetByte(dst, n, 0)
+        WRMEM_8(dst, n, 0)
         ReturnValue(dst)
     }
 }
@@ -437,7 +437,7 @@ Function.History.SetSessionID {
             ReturnValue(0)
         }
         MemoryCopy(HistState.session_buf, id, n)
-        SetByte(HistState.session_buf, n, 0)
+        WRMEM_8(HistState.session_buf, n, 0)
         HistState.session_id = HistState.session_buf
     }
 }

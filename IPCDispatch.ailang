@@ -69,7 +69,7 @@ Function.IPCDispatch.Shutdown {
         i = 0
         WhileLoop LessThan(i, IPCDState.count) {
             base = Add(IPCDState.table, Multiply(i, IPCDConst.ENTRY_SIZE))
-            fd = Dereference(Add(base, IPCDOff.FD))
+            fd = RDMEM_64(Add(base, IPCDOff.FD))
             IfCondition GreaterEqual(fd, 0) ThenBlock: { Socket.Close(fd) }
             i = Add(i, 1)
         }
@@ -82,29 +82,29 @@ Function.IPCDispatch.Shutdown {
             r_ws = Allocate(8)
             r_i = 0
             WhileLoop LessThan(r_i, IPCDState.respawn_count) {
-                r_pid = Dereference(Add(IPCDState.respawn_pids, Multiply(r_i, 8)))
+                r_pid = RDMEM_64(Add(IPCDState.respawn_pids, Multiply(r_i, 8)))
                 IfCondition GreaterThan(r_pid, 0) ThenBlock: {
                     IPCDispatch_SignalPid(r_pid, 15)
                 }
                 r_i = Add(r_i, 1)
             }
             r_ts = Allocate(16)
-            StoreValue(r_ts, 0)
-            StoreValue(Add(r_ts, 8), 500000000)
+            WRMEM_64(r_ts, 0)
+            WRMEM_64(Add(r_ts, 8), 500000000)
             SystemCall(35, r_ts, 0, 0, 0, 0)
             Deallocate(r_ts, 16)
             r_i = 0
             WhileLoop LessThan(r_i, IPCDState.respawn_count) {
-                r_pid = Dereference(Add(IPCDState.respawn_pids, Multiply(r_i, 8)))
+                r_pid = RDMEM_64(Add(IPCDState.respawn_pids, Multiply(r_i, 8)))
                 IfCondition GreaterThan(r_pid, 0) ThenBlock: {
-                    StoreValue(r_ws, 0)
+                    WRMEM_64(r_ws, 0)
                     r_wr = SystemCall(61, r_pid, r_ws, 1, 0, 0)
                     IfCondition EqualTo(r_wr, 0) ThenBlock: {
                         IPCDispatch_SignalPid(r_pid, 9)
-                        StoreValue(r_ws, 0)
+                        WRMEM_64(r_ws, 0)
                         SystemCall(61, r_pid, r_ws, 0, 0, 0)
                     }
-                    StoreValue(Add(IPCDState.respawn_pids, Multiply(r_i, 8)), 0)
+                    WRMEM_64(Add(IPCDState.respawn_pids, Multiply(r_i, 8)), 0)
                 }
                 r_i = Add(r_i, 1)
             }
@@ -140,7 +140,7 @@ Function.IPCDispatch.StartProxy {
         IPCDState.proxy_clients = Allocate(64)  // 8 × 8 bytes
         _pi = 0
         WhileLoop LessThan(_pi, 8) {
-            StoreValue(Add(IPCDState.proxy_clients, Multiply(_pi, 8)), -1)
+            WRMEM_64(Add(IPCDState.proxy_clients, Multiply(_pi, 8)), -1)
             _pi = Add(_pi, 1)
         }
         IPCDState.proxy_client_cnt = 0
@@ -163,15 +163,15 @@ Function.IPCDispatch.PollProxy {
         pfd = Allocate(Multiply(poll_sz, 8))
 
         // slot 0 = listen fd
-        StoreValue(pfd, IPCDState.proxy_listen_fd, "dword")
-        StoreValue(Add(pfd, 4), 1, "dword")  // POLLIN
+        WRMEM_32(pfd, IPCDState.proxy_listen_fd)
+        WRMEM_32(Add(pfd, 4), 1)  // POLLIN
 
         _ci = 0
         WhileLoop LessThan(_ci, cnt) {
-            cfd = Dereference(Add(IPCDState.proxy_clients, Multiply(_ci, 8)))
+            cfd = RDMEM_64(Add(IPCDState.proxy_clients, Multiply(_ci, 8)))
             off = Multiply(Add(_ci, 1), 8)
-            StoreValue(Add(pfd, off), cfd, "dword")
-            StoreValue(Add(pfd, Add(off, 4)), 1, "dword")  // POLLIN
+            WRMEM_32(Add(pfd, off), cfd)
+            WRMEM_32(Add(pfd, Add(off, 4)), 1)  // POLLIN
             _ci = Add(_ci, 1)
         }
 
@@ -179,13 +179,13 @@ Function.IPCDispatch.PollProxy {
 
         // Check listen fd — accept new agent connections
         // struct pollfd: fd(4) + events(2) + revents(2); revents is at byte offset 6
-        revents0 = GetByte(pfd, 6)
+        revents0 = RDMEM_8(pfd, 6)
         IfCondition GreaterThan(BitwiseAnd(revents0, 1), 0) ThenBlock: {
             new_fd = Socket.Accept(IPCDState.proxy_listen_fd)
             IfCondition GreaterEqual(new_fd, 0) ThenBlock: {
                 cur = IPCDState.proxy_client_cnt
                 IfCondition LessThan(cur, 8) ThenBlock: {
-                    StoreValue(Add(IPCDState.proxy_clients, Multiply(cur, 8)), new_fd)
+                    WRMEM_64(Add(IPCDState.proxy_clients, Multiply(cur, 8)), new_fd)
                     IPCDState.proxy_client_cnt = Add(cur, 1)
                     IPCD_Log("[proxy] agent connected\n")
                 } ElseBlock: {
@@ -198,9 +198,9 @@ Function.IPCDispatch.PollProxy {
         // Check client fds — service ready requests
         _si = 0
         WhileLoop LessThan(_si, cnt) {
-            revents = GetByte(pfd, Add(Multiply(Add(_si, 1), 8), 6))
+            revents = RDMEM_8(pfd, Add(Multiply(Add(_si, 1), 8), 6))
             IfCondition GreaterThan(BitwiseAnd(revents, 1), 0) ThenBlock: {
-                cfd2 = Dereference(Add(IPCDState.proxy_clients, Multiply(_si, 8)))
+                cfd2 = RDMEM_64(Add(IPCDState.proxy_clients, Multiply(_si, 8)))
                 // 0 = peer gone, -2 = live socket but the frame was not ready.
                 // A recv timeout must not close the chat agent: every tool
                 // call from that process shares this one fd.
@@ -216,10 +216,10 @@ Function.IPCDispatch.PollProxy {
                     Socket.Close(cfd2)
                     last = Subtract(IPCDState.proxy_client_cnt, 1)
                     IfCondition GreaterThan(last, _si) ThenBlock: {
-                        last_fd = Dereference(Add(IPCDState.proxy_clients, Multiply(last, 8)))
-                        StoreValue(Add(IPCDState.proxy_clients, Multiply(_si, 8)), last_fd)
+                        last_fd = RDMEM_64(Add(IPCDState.proxy_clients, Multiply(last, 8)))
+                        WRMEM_64(Add(IPCDState.proxy_clients, Multiply(_si, 8)), last_fd)
                     }
-                    StoreValue(Add(IPCDState.proxy_clients, Multiply(last, 8)), -1)
+                    WRMEM_64(Add(IPCDState.proxy_clients, Multiply(last, 8)), -1)
                     IPCDState.proxy_client_cnt = last
                     IPCD_Log("[proxy] agent disconnected\n")
                     BreakLoop
@@ -244,9 +244,9 @@ Function.IPCDispatch.PollProxy {
                                 _rid  = JSON.GetString(_ro, "id")
                                 _args = JSON.GetObject(_ro, "args")
                                 _perr = Allocate(8)
-                                StoreValue(_perr, 0, "dword")
+                                WRMEM_32(_perr, 0)
                                 _result = IPCDispatch.Dispatch(_tool, _args, _rid, _perr)
-                                _is_err = Dereference(_perr, "dword")
+                                _is_err = RDMEM_32(_perr)
                                 Deallocate(_perr, 8)
                                 _rresp = JSON.NewObject()
                                 JSON.SetBool(_rresp, "ok", 1)
@@ -296,8 +296,8 @@ Function.IPCDispatch.ConnectProxy {
                 Socket.Close(fd)
                 fd = Socket.Create(1, 1)
                 ts = Allocate(16)
-                StoreValue(Add(ts, 0), 0)
-                StoreValue(Add(ts, 8), 100000000)  // 100ms
+                WRMEM_64(Add(ts, 0), 0)
+                WRMEM_64(Add(ts, 8), 100000000)  // 100ms
                 SystemCall(35, ts, 0, 0, 0, 0)
                 Deallocate(ts, 16)
                 _att = Add(_att, 1)
@@ -341,11 +341,11 @@ Function.IPCDispatch.ConnectProxy {
                 IfCondition NotEqual(_tname2, 0) ThenBlock: {
                     idx2 = IPCDState.count
                     base2 = Add(IPCDState.table, Multiply(idx2, IPCDConst.ENTRY_SIZE))
-                    StoreValue(Add(base2, IPCDOff.NAME),   _tname2)
-                    StoreValue(Add(base2, IPCDOff.FD),     fd)         // proxy fd
-                    StoreValue(Add(base2, IPCDOff.SCHEMA), _sch)
-                    StoreValue(Add(base2, IPCDOff.SOCK_PATH), 0)
-                    StoreValue(Add(base2, IPCDOff.BINARY), 0)
+                    WRMEM_64(Add(base2, IPCDOff.NAME),   _tname2)
+                    WRMEM_64(Add(base2, IPCDOff.FD),     fd)         // proxy fd
+                    WRMEM_64(Add(base2, IPCDOff.SCHEMA), _sch)
+                    WRMEM_64(Add(base2, IPCDOff.SOCK_PATH), 0)
+                    WRMEM_64(Add(base2, IPCDOff.BINARY), 0)
                     IPCDState.count = Add(idx2, 1)
                     JSON.PushObject(IPCDState.schemas_arr, _sch)
                 }
@@ -421,8 +421,8 @@ Function.IPCDispatch.RegisterTool {
                 Socket.Close(fd)
                 fd = Socket.Create(1, 1)
                 ts = Allocate(16)
-                StoreValue(Add(ts, 0), 0)
-                StoreValue(Add(ts, 8), 100000000)   // 100ms
+                WRMEM_64(Add(ts, 0), 0)
+                WRMEM_64(Add(ts, 8), 100000000)   // 100ms
                 SystemCall(35, ts, 0, 0, 0, 0)
                 Deallocate(ts, 16)
                 attempts = Add(attempts, 1)
@@ -481,11 +481,11 @@ Function.IPCDispatch.RegisterTool {
         // Store entry
         idx = IPCDState.count
         base = Add(IPCDState.table, Multiply(idx, IPCDConst.ENTRY_SIZE))
-        StoreValue(Add(base, IPCDOff.NAME),      name)
-        StoreValue(Add(base, IPCDOff.FD),        fd)
-        StoreValue(Add(base, IPCDOff.SCHEMA),    schema_obj)
-        StoreValue(Add(base, IPCDOff.SOCK_PATH), sock_path)
-        StoreValue(Add(base, IPCDOff.BINARY),    binary)
+        WRMEM_64(Add(base, IPCDOff.NAME),      name)
+        WRMEM_64(Add(base, IPCDOff.FD),        fd)
+        WRMEM_64(Add(base, IPCDOff.SCHEMA),    schema_obj)
+        WRMEM_64(Add(base, IPCDOff.SOCK_PATH), sock_path)
+        WRMEM_64(Add(base, IPCDOff.BINARY),    binary)
         IPCDState.count = Add(idx, 1)
 
         // Append schema to cached schemas array
@@ -549,7 +549,7 @@ Function.IPCDispatch.GetToolSchemasArray {
         i = 0
         WhileLoop LessThan(i, IPCDState.count) {
             base = Add(IPCDState.table, Multiply(i, IPCDConst.ENTRY_SIZE))
-            sch = Dereference(Add(base, IPCDOff.SCHEMA))
+            sch = RDMEM_64(Add(base, IPCDOff.SCHEMA))
             IfCondition NotEqual(sch, 0) ThenBlock: {
                 JSON.PushObject(new_arr, sch)
             }
@@ -571,7 +571,7 @@ Function.IPCDispatch_ReapZombies {
     Body: {
         ws = Allocate(8)
         WhileLoop 1 {
-            StoreValue(ws, 0)
+            WRMEM_64(ws, 0)
             wr = SystemCall(61, -1, ws, 1, 0, 0)
             IfCondition LessEqual(wr, 0) ThenBlock: { BreakLoop }
         }
@@ -583,8 +583,8 @@ Function.IPCDispatch_SleepMs {
     Input: ms: Integer
     Body: {
         ts = Allocate(16)
-        StoreValue(ts, 0)
-        StoreValue(Add(ts, 8), Multiply(ms, 1000000))
+        WRMEM_64(ts, 0)
+        WRMEM_64(Add(ts, 8), Multiply(ms, 1000000))
         SystemCall(35, ts, 0, 0, 0, 0)
         Deallocate(ts, 16)
     }
@@ -619,19 +619,19 @@ Function.IPCDispatch_BuildEnvp {
         IfCondition LessEqual(n, 0) ThenBlock: { ReturnValue(0) }
         envp = Allocate(4096)
         idx = 0
-        StoreValue(Add(envp, 0), buf)
+        WRMEM_64(Add(envp, 0), buf)
         i = 0
         WhileLoop LessThan(i, n) {
-            IfCondition EqualTo(GetByte(buf, i), 0) ThenBlock: {
+            IfCondition EqualTo(RDMEM_8(buf, i), 0) ThenBlock: {
                 next_pos = Add(i, 1)
                 IfCondition LessThan(next_pos, n) ThenBlock: {
                     idx = Add(idx, 1)
-                    StoreValue(Add(envp, Multiply(idx, 8)), Add(buf, next_pos))
+                    WRMEM_64(Add(envp, Multiply(idx, 8)), Add(buf, next_pos))
                 }
             }
             i = Add(i, 1)
         }
-        StoreValue(Add(envp, Multiply(Add(idx, 1), 8)), 0)
+        WRMEM_64(Add(envp, Multiply(Add(idx, 1), 8)), 0)
         ReturnValue(envp)
     }
 }
@@ -662,14 +662,14 @@ Function.IPCDispatch_RememberPid {
         i = 0
         WhileLoop LessThan(i, IPCDState.respawn_count) {
             slot = Multiply(i, 8)
-            IfCondition EqualTo(Dereference(Add(IPCDState.respawn_pids, slot)), 0) ThenBlock: {
-                StoreValue(Add(IPCDState.respawn_pids, slot), pid)
+            IfCondition EqualTo(RDMEM_64(Add(IPCDState.respawn_pids, slot)), 0) ThenBlock: {
+                WRMEM_64(Add(IPCDState.respawn_pids, slot), pid)
                 ReturnValue(1)
             }
             i = Add(i, 1)
         }
         IfCondition LessThan(IPCDState.respawn_count, 64) ThenBlock: {
-            StoreValue(Add(IPCDState.respawn_pids, Multiply(IPCDState.respawn_count, 8)), pid)
+            WRMEM_64(Add(IPCDState.respawn_pids, Multiply(IPCDState.respawn_count, 8)), pid)
             IPCDState.respawn_count = Add(IPCDState.respawn_count, 1)
             ReturnValue(1)
         }
@@ -687,15 +687,15 @@ Function.IPCDispatch_ReapRespawns {
         i = 0
         WhileLoop LessThan(i, IPCDState.respawn_count) {
             slot = Multiply(i, 8)
-            pid = Dereference(Add(IPCDState.respawn_pids, slot))
+            pid = RDMEM_64(Add(IPCDState.respawn_pids, slot))
             IfCondition GreaterThan(pid, 0) ThenBlock: {
-                StoreValue(ws, 0)
+                WRMEM_64(ws, 0)
                 wr = SystemCall(61, pid, ws, 1, 0, 0)
                 IfCondition GreaterThan(wr, 0) ThenBlock: {
-                    StoreValue(Add(IPCDState.respawn_pids, slot), 0)
+                    WRMEM_64(Add(IPCDState.respawn_pids, slot), 0)
                 }
                 IfCondition EqualTo(wr, -10) ThenBlock: {
-                    StoreValue(Add(IPCDState.respawn_pids, slot), 0)
+                    WRMEM_64(Add(IPCDState.respawn_pids, slot), 0)
                 }
             }
             i = Add(i, 1)
@@ -710,14 +710,14 @@ Function.IPCDispatch_IsShutdown {
     Output: Integer
     Body: {
         IfCondition LessThan(n, 8) ThenBlock: { ReturnValue(0) }
-        IfCondition NotEqual(GetByte(buf, 0), 115) ThenBlock: { ReturnValue(0) }
-        IfCondition NotEqual(GetByte(buf, 1), 104) ThenBlock: { ReturnValue(0) }
-        IfCondition NotEqual(GetByte(buf, 2), 117) ThenBlock: { ReturnValue(0) }
-        IfCondition NotEqual(GetByte(buf, 3), 116) ThenBlock: { ReturnValue(0) }
-        IfCondition NotEqual(GetByte(buf, 4), 100) ThenBlock: { ReturnValue(0) }
-        IfCondition NotEqual(GetByte(buf, 5), 111) ThenBlock: { ReturnValue(0) }
-        IfCondition NotEqual(GetByte(buf, 6), 119) ThenBlock: { ReturnValue(0) }
-        IfCondition NotEqual(GetByte(buf, 7), 110) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(RDMEM_8(buf, 0), 115) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(RDMEM_8(buf, 1), 104) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(RDMEM_8(buf, 2), 117) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(RDMEM_8(buf, 3), 116) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(RDMEM_8(buf, 4), 100) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(RDMEM_8(buf, 5), 111) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(RDMEM_8(buf, 6), 119) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(RDMEM_8(buf, 7), 110) ThenBlock: { ReturnValue(0) }
         ReturnValue(1)
     }
 }
@@ -735,8 +735,8 @@ Function.IPCDispatch_HostCheck {
         IfCondition And(LessThan(ctl, 0), LessThan(sigfd, 0)) ThenBlock: {
             IfCondition GreaterThan(timeout_ms, 0) ThenBlock: {
                 ts = Allocate(16)
-                StoreValue(ts, 0)
-                StoreValue(Add(ts, 8), Multiply(timeout_ms, 1000000))
+                WRMEM_64(ts, 0)
+                WRMEM_64(Add(ts, 8), Multiply(timeout_ms, 1000000))
                 SystemCall(35, ts, 0, 0, 0, 0)
                 Deallocate(ts, 16)
             }
@@ -748,21 +748,21 @@ Function.IPCDispatch_HostCheck {
         ctl_i = -1
         sig_i = -1
         IfCondition GreaterEqual(ctl, 0) ThenBlock: {
-            StoreValue(Add(pfd, Multiply(nfd, 8)), ctl, "dword")
-            StoreValue(Add(Add(pfd, Multiply(nfd, 8)), 4), 1, "dword")
+            WRMEM_32(Add(pfd, Multiply(nfd, 8)), ctl)
+            WRMEM_32(Add(Add(pfd, Multiply(nfd, 8)), 4), 1)
             ctl_i = nfd
             nfd = Add(nfd, 1)
         }
         IfCondition GreaterEqual(sigfd, 0) ThenBlock: {
-            StoreValue(Add(pfd, Multiply(nfd, 8)), sigfd, "dword")
-            StoreValue(Add(Add(pfd, Multiply(nfd, 8)), 4), 1, "dword")
+            WRMEM_32(Add(pfd, Multiply(nfd, 8)), sigfd)
+            WRMEM_32(Add(Add(pfd, Multiply(nfd, 8)), 4), 1)
             sig_i = nfd
             nfd = Add(nfd, 1)
         }
         SystemCall(7, pfd, nfd, timeout_ms, 0, 0)
         stop = 0
         IfCondition GreaterEqual(sig_i, 0) ThenBlock: {
-            rev = RightShift(Dereference(Add(Add(pfd, Multiply(sig_i, 8)), 4), "dword"), 16)
+            rev = RightShift(RDMEM_32(Add(Add(pfd, Multiply(sig_i, 8)), 4)), 16)
             IfCondition NotEqual(BitwiseAnd(rev, 57), 0) ThenBlock: {
                 junk = Allocate(128)
                 SystemCall(0, sigfd, junk, 128, 0, 0)
@@ -771,13 +771,13 @@ Function.IPCDispatch_HostCheck {
             }
         }
         IfCondition GreaterEqual(ctl_i, 0) ThenBlock: {
-            rev2 = RightShift(Dereference(Add(Add(pfd, Multiply(ctl_i, 8)), 4), "dword"), 16)
+            rev2 = RightShift(RDMEM_32(Add(Add(pfd, Multiply(ctl_i, 8)), 4)), 16)
             IfCondition NotEqual(BitwiseAnd(rev2, 1), 0) ThenBlock: {
                 cfd = Socket.Accept4(ctl)
                 IfCondition GreaterEqual(cfd, 0) ThenBlock: {
                     cp = Allocate(8)
-                    StoreValue(cp, cfd, "dword")
-                    StoreValue(Add(cp, 4), 1, "dword")
+                    WRMEM_32(cp, cfd)
+                    WRMEM_32(Add(cp, 4), 1)
                     SystemCall(7, cp, 1, 200, 0, 0)
                     Deallocate(cp, 8)
                     buf = Allocate(32)
@@ -826,10 +826,10 @@ Function.IPCDispatch_Respawn {
                 SystemCall(3, devnull, 0, 0, 0, 0)
             }
             argv = Allocate(32)
-            StoreValue(argv, bin)
-            StoreValue(Add(argv, 8), name)
-            StoreValue(Add(argv, 16), sock_path)
-            StoreValue(Add(argv, 24), 0)
+            WRMEM_64(argv, bin)
+            WRMEM_64(Add(argv, 8), name)
+            WRMEM_64(Add(argv, 16), sock_path)
+            WRMEM_64(Add(argv, 24), 0)
             SystemCall(59, bin, argv, envp)
             SystemCall(60, 127, 0, 0, 0, 0)
         }
@@ -861,10 +861,10 @@ Function.IPCDispatch_ProxyRead {
         msg = Socket.RecvMsg(cfd)
         IfCondition NotEqual(msg, 0) ThenBlock: { ReturnValue(msg) }
         hp = Allocate(8)
-        StoreValue(hp, cfd, "dword")
-        StoreValue(Add(hp, 4), 1, "dword")
+        WRMEM_32(hp, cfd)
+        WRMEM_32(Add(hp, 4), 1)
         SystemCall(7, hp, 1, 0, 0, 0)
-        hrev = GetByte(hp, 6)
+        hrev = RDMEM_8(hp, 6)
         Deallocate(hp, 8)
         // POLLERR=8 POLLHUP=16 POLLNVAL=32
         IfCondition GreaterThan(BitwiseAnd(hrev, 56), 0) ThenBlock: { ReturnValue(0) }
@@ -915,7 +915,7 @@ Function.IPCDispatch_ReconnectProxy {
         i = 0
         WhileLoop LessThan(i, IPCDState.count) {
             base = Add(IPCDState.table, Multiply(i, IPCDConst.ENTRY_SIZE))
-            StoreValue(Add(base, IPCDOff.FD), fd)
+            WRMEM_64(Add(base, IPCDOff.FD), fd)
             i = Add(i, 1)
         }
         IPCD_Log("[proxy-agent] reconnected\n")
@@ -929,11 +929,11 @@ Function.IPCDispatch_Reconnect {
         i = 0
         WhileLoop LessThan(i, IPCDState.count) {
             base     = Add(IPCDState.table, Multiply(i, IPCDConst.ENTRY_SIZE))
-            stored   = Dereference(Add(base, IPCDOff.NAME))
+            stored   = RDMEM_64(Add(base, IPCDOff.NAME))
             IfCondition EqualTo(StringCompare(stored, name), 0) ThenBlock: {
-                old_fd    = Dereference(Add(base, IPCDOff.FD))
-                sock_path = Dereference(Add(base, IPCDOff.SOCK_PATH))
-                bin       = Dereference(Add(base, IPCDOff.BINARY))
+                old_fd    = RDMEM_64(Add(base, IPCDOff.FD))
+                sock_path = RDMEM_64(Add(base, IPCDOff.SOCK_PATH))
+                bin       = RDMEM_64(Add(base, IPCDOff.BINARY))
 
                 IfCondition GreaterEqual(old_fd, 0) ThenBlock: { Socket.Close(old_fd) }
 
@@ -951,7 +951,7 @@ Function.IPCDispatch_Reconnect {
                     }
                 }
 
-                StoreValue(Add(base, IPCDOff.FD), new_fd)
+                WRMEM_64(Add(base, IPCDOff.FD), new_fd)
                 IPCD_Log("[ipcd] reconnect ")
                 IPCD_Log(name)
                 IfCondition LessThan(new_fd, 0) ThenBlock: {
@@ -976,10 +976,10 @@ Function.IPCDispatch_FindFd {
         i = 0
         WhileLoop LessThan(i, IPCDState.count) {
             base = Add(IPCDState.table, Multiply(i, IPCDConst.ENTRY_SIZE))
-            stored = Dereference(Add(base, IPCDOff.NAME))
+            stored = RDMEM_64(Add(base, IPCDOff.NAME))
             IfCondition NotEqual(stored, 0) ThenBlock: {
                 IfCondition EqualTo(StringCompare(stored, name), 0) ThenBlock: {
-                    ReturnValue(Dereference(Add(base, IPCDOff.FD)))
+                    ReturnValue(RDMEM_64(Add(base, IPCDOff.FD)))
                 }
             }
             i = Add(i, 1)
@@ -1000,10 +1000,10 @@ Function.IPCDispatch.Dispatch {
     Input: out_is_error_ptr: Address
     Output: Address
     Body: {
-        StoreValue(out_is_error_ptr, 0, "dword")
+        WRMEM_32(out_is_error_ptr, 0)
 
         IfCondition EqualTo(name, 0) ThenBlock: {
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             ReturnValue(StringConcat("dispatch: null tool name", ""))
         }
 
@@ -1021,7 +1021,7 @@ Function.IPCDispatch.Dispatch {
             fd = IPCDispatch_FindFd(name)
         }
         IfCondition LessThan(fd, 0) ThenBlock: {
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             IPCD_Log("[ipcd] dispatch not registered\n")
             ReturnValue(StringConcat("tool not registered: ", name))
         }
@@ -1061,7 +1061,7 @@ Function.IPCDispatch.Dispatch {
                 sr = Socket.SendMsg(fd, req_str)
             }
             IfCondition LessThan(sr, 0) ThenBlock: {
-                StoreValue(out_is_error_ptr, 1, "dword")
+                WRMEM_32(out_is_error_ptr, 1)
                 IPCD_Log("[ipcd] dispatch send failed\n")
                 IfCondition NotEqual(req_str, 0) ThenBlock: {
                     Deallocate(req_str, Add(StringLength(req_str), 1))
@@ -1085,8 +1085,8 @@ Function.IPCDispatch.Dispatch {
 
         // Non-blocking poll loop: keep UI alive + service agent proxy requests
         pfd = Allocate(8)
-        StoreValue(pfd, fd, "dword")
-        StoreValue(Add(pfd, 4), 1, "dword") // POLLIN
+        WRMEM_32(pfd, fd)
+        WRMEM_32(Add(pfd, 4), 1) // POLLIN
         WhileLoop 1 {
             pr = SystemCall(7, pfd, 1, 15, 0, 0) // SYS_POLL = 7, 15ms timeout
             // pr < 0 is EINTR. Breaking here made a 90s Sleep look like a
@@ -1106,7 +1106,7 @@ Function.IPCDispatch.Dispatch {
         Deallocate(pfd, 8)
 
         IfCondition EqualTo(IPCDState.host_stop, 1) ThenBlock: {
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             IPCD_Log("[ipcd] dispatch aborted, host stopping\n")
             ReturnValue("host shutting down")
         }
@@ -1120,7 +1120,7 @@ Function.IPCDispatch.Dispatch {
         elapsed = Subtract(t_end, t_start)
 
         IfCondition EqualTo(resp_str, 0) ThenBlock: {
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             IPCD_Log("[ipcd] dispatch disconnected ")
             IPCD_Log(name)
             IPCD_Log("\n")
@@ -1139,7 +1139,7 @@ Function.IPCDispatch.Dispatch {
         // drained the buffer to resync. Treat as a tool-level error so
         // the model sees something useful instead of us hanging.
         IfCondition EqualTo(resp_str, -1) ThenBlock: {
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             IPCD_Log("[ipcd] dispatch too large ")
             IPCD_Log(name)
             IPCD_Log("\n")
@@ -1168,13 +1168,13 @@ Function.IPCDispatch.Dispatch {
         IPCD_Log(name)
         IPCD_Log("\n")
         IfCondition EqualTo(parsed, 0) ThenBlock: {
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             IPCD_Log("[ipcd] dispatch invalid json\n")
             ReturnValue(StringConcat("invalid JSON response from tool", ""))
         }
         obj = JSON.AsObject(parsed)
         IfCondition EqualTo(obj, 0) ThenBlock: {
-            StoreValue(out_is_error_ptr, 1, "dword")
+            WRMEM_32(out_is_error_ptr, 1)
             IPCD_Log("[ipcd] dispatch not object\n")
             ReturnValue(StringConcat("tool response was not an object", ""))
         }
@@ -1194,7 +1194,7 @@ Function.IPCDispatch.Dispatch {
         }
 
         // ok = false  -> error path
-        StoreValue(out_is_error_ptr, 1, "dword")
+        WRMEM_32(out_is_error_ptr, 1)
         err = JSON.GetString(obj, "error")
         IfCondition EqualTo(err, 0) ThenBlock: {
             // Tools that set ok=0 and put the text only in content used to

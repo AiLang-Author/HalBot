@@ -19,6 +19,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+import uuid
 
 PAGE = os.environ.get("HALBOT_PAGE", "http://127.0.0.1:8090").rstrip("/")
 
@@ -26,17 +27,33 @@ PAGE = os.environ.get("HALBOT_PAGE", "http://127.0.0.1:8090").rstrip("/")
 def _request_timeout():
     raw = os.environ.get("HALBOT_MCP_TIMEOUT", "").strip()
     if not raw:
-        return None
+        return 600
     try:
         value = float(raw)
     except ValueError:
-        return None
+        return 600
     if value <= 0:
-        return None
+        return 600
     return value
 
 
 TIMEOUT = _request_timeout()
+
+
+def _watchdog_seconds():
+    raw = os.environ.get("HALBOT_MCP_WATCHDOG", "").strip()
+    if not raw:
+        return 660
+    try:
+        value = float(raw)
+    except ValueError:
+        return 660
+    if value < 60:
+        return 60
+    return value
+
+
+WATCHDOG = _watchdog_seconds()
 
 # Local page. Ignore http_proxy so a machine-wide proxy cannot swallow it.
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -356,6 +373,7 @@ def progress_token(msg):
 
 
 def watch_turn(path, payload, token):
+    import time as _time
     box = {"body": None, "error": None}
 
     def worker():
@@ -370,9 +388,17 @@ def watch_turn(path, payload, token):
     last = None
     count = 0
     snap = None
+    t0 = _time.monotonic()
     while thread.is_alive():
         thread.join(POLL_SECONDS)
         if not thread.is_alive():
+            break
+        elapsed = _time.monotonic() - t0
+        if elapsed > WATCHDOG:
+            box["error"] = RuntimeError(
+                "watchdog: turn did not finish in %ds" % int(WATCHDOG)
+            )
+            log("watchdog fired after %ds" % int(elapsed))
             break
         snap = fetch_activity()
         pulse = activity_pulse(snap)
@@ -384,7 +410,10 @@ def watch_turn(path, payload, token):
             del trace[0]
         trace.append(pulse)
         note_progress(token, count, pulse)
-    thread.join()
+    if thread.is_alive():
+        thread.join(2)
+    else:
+        thread.join()
     return box, trace, snap
 
 
@@ -392,7 +421,8 @@ def run_task(args, token=None):
     message = args.get("message") if isinstance(args, dict) else None
     if not isinstance(message, str) or message.strip() == "":
         return tool_text("missing message", True)
-    payload = {"message": message}
+    rid = "mcp-" + uuid.uuid4().hex[:12]
+    payload = {"message": message, "request_id": rid}
     provider = args.get("provider") if isinstance(args, dict) else None
     model = args.get("model") if isinstance(args, dict) else None
     if isinstance(provider, str) and provider.strip():
@@ -415,15 +445,18 @@ def run_task(args, token=None):
         path = "/v1/sessions/%s/messages" % session_id
     else:
         path = "/v1/chat"
+    log("rid=%s start" % rid)
     box, trace, snap = watch_turn(path, payload, token)
     if box["error"] is not None:
-        return tool_text(str(box["error"]), True)
+        log("rid=%s failed: %s" % (rid, box["error"]))
+        return tool_text("%s\nrequest_id: %s" % (box["error"], rid), True)
     body = box["body"] if isinstance(box["body"], str) else ""
 
     text_parts = []
     got_session = session_id or ""
     model_name = ""
     stop = ""
+    failure = None
     for name, data in parse_sse(body):
         if not isinstance(data, dict):
             continue
@@ -434,6 +467,8 @@ def run_task(args, token=None):
             piece = data.get("text")
             if isinstance(piece, str):
                 text_parts.append(piece)
+        elif name == "error":
+            failure = str(data.get("error") or "unknown error").strip()
         elif name == "turn_done":
             stop = data.get("stop_reason") or stop
     safe_session = clean_session_id(got_session if isinstance(got_session, str) else None)
@@ -443,7 +478,12 @@ def run_task(args, token=None):
     else:
         got_session = ""
     if not text_parts and not got_session:
-        return tool_text("HalBot returned no SSE events:\n" + body[:800], True)
+        log("rid=%s failed: no SSE events" % rid)
+        return tool_text(
+            "HalBot returned no SSE events (request_id: %s):\n%s" % (rid, body[:800]), True)
+    if failure is None and not stop:
+        failure = "the reply was cut off before the turn finished"
+    log("rid=%s %s" % (rid, "failed: " + failure if failure else "ok"))
     lines = []
     if trace:
         lines.append("live trace:")
@@ -460,9 +500,12 @@ def run_task(args, token=None):
         lines.append("model: " + model_name)
     if stop:
         lines.append("stop_reason: " + stop)
+    lines.append("request_id: " + rid)
+    if failure:
+        lines.append("error: " + failure)
     lines.append("")
     lines.append("".join(text_parts))
-    return tool_text("\n".join(lines))
+    return tool_text("\n".join(lines), failure is not None)
 
 
 def run_activity():

@@ -104,8 +104,8 @@ port_busy() { ss -ltn | grep -q ":$1 "; }
 
 if [[ -f "$VM/halbot.pid" ]] && kill -0 "$(cat "$VM/halbot.pid")" 2>/dev/null; then
     log "Guest already running, pid $(cat "$VM/halbot.pid")"
-elif port_busy 2222 || port_busy 8080; then
-    die "127.0.0.1:2222 or :8080 is already in use. Stop the other QEMU before starting this guest."
+elif port_busy 2223 || port_busy 8081; then
+    die "127.0.0.1:2223 or :8081 is already in use. Stop the other QEMU before starting this guest."
 else
     log "Starting the guest"
     "$VM/run.sh"
@@ -113,7 +113,7 @@ fi
 
 SSH=(ssh
     -i "$VM/keys/id_ed25519"
-    -p 2222
+    -p 2223
     -o UserKnownHostsFile="$VM/keys/known_hosts"
     -o StrictHostKeyChecking=accept-new
     -o BatchMode=yes
@@ -122,7 +122,7 @@ SSH=(ssh
 )
 
 if [[ "$DO_GUEST" -eq 0 ]]; then
-    log "Guest is up. SSH: ssh -i $VM/keys/id_ed25519 -p 2222 halbot@127.0.0.1"
+    log "Guest is up. SSH: ssh -i $VM/keys/id_ed25519 -p 2223 halbot@127.0.0.1"
     exit 0
 fi
 
@@ -135,7 +135,7 @@ for _ in $(seq 1 90); do
     fi
     sleep 2
 done
-[[ "$ready" -eq 1 ]] || die "guest SSH did not come up on port 2222"
+[[ "$ready" -eq 1 ]] || die "guest SSH did not come up on port 2223"
 
 log "Copying the tree to the guest"
 rsync -a \
@@ -143,14 +143,14 @@ rsync -a \
     --exclude 'vm' \
     --exclude '.claude' \
     --exclude '__pycache__' \
-    -e "ssh -i $VM/keys/id_ed25519 -p 2222 -o UserKnownHostsFile=$VM/keys/known_hosts -o StrictHostKeyChecking=accept-new -o BatchMode=yes" \
+    -e "ssh -i $VM/keys/id_ed25519 -p 2223 -o UserKnownHostsFile=$VM/keys/known_hosts -o StrictHostKeyChecking=accept-new -o BatchMode=yes" \
     "$ROOT/" halbot@127.0.0.1:HalBot/
 
 log "Installing guest packages and starting the bot"
 "${SSH[@]}" 'bash -s' < "$VM/guest-setup.sh"
 
 log "Done"
-echo "    SSH:   ssh -i $VM/keys/id_ed25519 -p 2222 halbot@127.0.0.1"
+echo "    SSH:   ssh -i $VM/keys/id_ed25519 -p 2223 halbot@127.0.0.1"
 echo "    Page:  $ROOT/halbot-web/run-page.sh"
 echo "    Open:  http://127.0.0.1:8090/"
 echo "    Keys go in the page. They are written on the guest, not in this repo."
